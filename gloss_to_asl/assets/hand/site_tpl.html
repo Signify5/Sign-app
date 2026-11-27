@@ -4,12 +4,23 @@
 <meta name="description" content="Speak or type English and watch 3D hands sign it in American Sign Language.">
 <meta name="color-scheme" content="light">
 <meta name="theme-color" content="#0F2A5C">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%230F2A5C'/%3E%3Ccircle cx='32' cy='32' r='14' fill='%23F2C14E'/%3E%3C/svg%3E">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Signify - Speech to ASL">
+<meta property="og:description" content="Speak or type English and watch 3D hands sign it in American Sign Language.">
+<meta property="og:url" content="https://signify5.github.io/Sign-app/">
+<meta property="og:image" content="https://signify5.github.io/Sign-app/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Signify - Speech to ASL">
+<meta name="twitter:description" content="Speak or type English and watch 3D hands sign it in American Sign Language.">
+<meta name="twitter:image" content="https://signify5.github.io/Sign-app/og.png">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"Signify","url":"https://signify5.github.io/Sign-app/","applicationCategory":"EducationalApplication","operatingSystem":"Any","inLanguage":"en"}</script>
 <style>
 :root{
-  --bg:#F5F7F8;--surface:#FFFFFF;--ink:#14202B;--ink-2:#4E5B68;--mute:#6B7785;--rule:#DCE2E7;--accent:#2F5BD3;
+  --bg:#F5F7F8;--surface:#FFFFFF;--ink:#14202B;--ink-2:#4E5B68;--mute:#66727F;--rule:#DCE2E7;--accent:#2F5BD3;
   --plate:#0F2A5C;--plate-ink:#D4E0F5;--plate-line:rgba(212,224,245,.3);--dot:#F2C14E;--live:#C2412D;
   --sans:"Instrument Sans",system-ui,-apple-system,"Segoe UI",sans-serif;--mono:"JetBrains Mono",ui-monospace,Consolas,monospace;
 }
@@ -132,9 +143,17 @@ p{margin:0}
     <div id="loader" role="status" aria-live="polite">
       <h2 id="ldTitle">Loading the hands</h2>
       <div class="track" aria-hidden="true"><i id="ldBar" class="wait"></i></div>
-      <p id="msg">Downloading the hands and signs (about 4 MB)</p>
+      <p id="msg">Downloading the hands and signs (about 5 MB)</p>
       <button id="reload" type="button" hidden onclick="location.reload()">Reload the page</button>
     </div>
+    <noscript>
+      <style>
+      #loader{display:none}
+      #nojs{position:absolute;left:24px;right:24px;top:50%;transform:translateY(-50%);max-width:380px;color:var(--plate-ink);font:15px/1.5 var(--sans)}
+      @media (min-width:960px){#nojs{left:48px}}
+      </style>
+      <p id="nojs" role="status">JavaScript is turned off. Turn it on to load the 3D signer.</p>
+    </noscript>
   </section>
 
   <div class="controls">
@@ -161,7 +180,7 @@ p{margin:0}
     <dt>body</dt><dd><a href="https://www.makehumancommunity.org/" target="_blank" rel="noopener">MakeHuman</a> base mesh, skeleton, eyes and hair (by culturalibre), CC0. Shirt, eyebrows and eyelashes are generated.</dd>
     <dt>motion</dt><dd>Tracked from <a href="https://github.com/dxli94/WLASL" target="_blank" rel="noopener">WLASL</a> sign videos (Li et al., WACV 2020) and <a href="https://aslsignbank.com" target="_blank" rel="noopener">ASL Signbank</a> videos (CC BY-NC-SA 4.0), used for academic study.<span id="abcCredit" hidden> Letters are authored handshapes.</span></dd>
     <dt>licenses</dt><dd>Code is GPL-3.0 (<a href="https://github.com/Signify5/Sign-app/blob/main/LICENSE" target="_blank" rel="noopener">LICENSE</a>). Sign data is for non-commercial, academic use only; see <a href="https://github.com/Signify5/Sign-app#licenses-and-data-read-before-sharing" target="_blank" rel="noopener">licenses and data</a>.</dd>
-    <dt>caution</dt><dd>Sentences you say or type are saved to help improve the translator.</dd>
+    <dt>caution</dt><dd>/*CAUTION_TEXT*/</dd>
   </dl>
 
   <div class="parts" aria-hidden="true">
@@ -217,11 +236,14 @@ function english(text,A){let j=0;
     return c?`<span class="${c}">${esc(tok)}</span>`:esc(tok);}).join(' ');}
 
 let ready=false;
-document.addEventListener('signed',({detail:{text,nlp}})=>{
+const status=$('status');
+const EMPTY_STATUS='Type a word or sentence to sign.';
+document.addEventListener('signed',({detail:{text,nlp,result}})=>{
   const A=analyse(text,nlp||null);
   $('eng').innerHTML=english(tidy(text),A);
   [...$('words').children].forEach((sp,i)=>{const s=A.signs[i];if(!s)return;
     sp.textContent=s.spell?'fs-'+s.label:s.label;sp.classList.toggle('moved',s.moved);});
+  if(result&&result.items&&result.items.length&&status.textContent===EMPTY_STATUS)status.textContent='';
   if(!ready){ready=true;if($('loop').getAttribute('aria-pressed')==='true')$('loop').click();}
 });
 
@@ -244,9 +266,16 @@ const next=()=>{spoken=true;pending=true;signText(queue.shift());};
 document.addEventListener('signed',()=>{pending=false;});
 setInterval(()=>{if(ready&&queue.length&&!busy())next();},100);
 const heard=s=>{s=s.trim();if(!s)return;voiced.add(s);queue.push(s);if(ready&&!busy())next();};
-$('say').addEventListener('submit',()=>{spoken=false;queue.length=0;});
+$('say').addEventListener('submit',e=>{
+  spoken=false;queue.length=0;
+  if(!norm($('text').value).length){
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    status.textContent=EMPTY_STATUS;
+  }
+},true);
 
-const mic=$('mic'),status=$('status');
+const mic=$('mic');
 let rec=null,on=false;
 function setOn(v){on=v;mic.setAttribute('aria-pressed',v);$('micLabel').textContent=v?'Stop listening':'Start listening';
   status.textContent=v?'Listening. Each sentence is signed when you pause.':'';}

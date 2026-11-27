@@ -6,6 +6,7 @@ import gzip
 import hashlib
 import json
 import os
+import shutil
 import webbrowser
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence
@@ -26,6 +27,7 @@ SITE_TEMPLATE = Path(__file__).resolve().parent / "assets" / "hand" / "site_tpl.
 GLOSS_JS = Path(__file__).resolve().parent / "assets" / "hand" / "gloss.js"
 NOUNS_PATH = GLOSS_JS.with_name("nouns.txt")
 PACK_PATH = Path(__file__).resolve().parent / "assets" / "signs.json.gz"
+SITE_URL = "https://signify5.github.io/Sign-app/"
 
 PRESETS = [
     "HELLO NICE MEET YOU",
@@ -135,6 +137,12 @@ def split_blob(pack: dict, folder: Path, name: str) -> dict:
 
 def write_library(lib: dict, out: Path, rig: Rig, title: str = "ASL signs and alphabet",
                   template: Path = TEMPLATE_PATH, nav: str = "", split: bool = False) -> Path:
+    gloss_api = os.environ.get("GLOSS_API", "").rstrip("/")
+    caution = ("Sentences you say or type are sent to the translator service to help improve the translator. "
+               "Browser speech recognition may send microphone audio to your browser vendor."
+               if gloss_api else
+               "This site does not save the sentences you say or type. Browser speech recognition may send "
+               "microphone audio to your browser vendor.")
     body = body_json()
     if split:
         lib = split_blob(lib, Path(out).parent, "signs.bin")
@@ -149,7 +157,8 @@ def write_library(lib: dict, out: Path, rig: Rig, title: str = "ASL signs and al
                 .replace("/*TIMELINE*/", "null")
                 .replace("/*BODY*/", body)
                 .replace("/*GLOSS*/", GLOSS_JS.read_text(encoding="utf-8"))
-                .replace("/*GLOSSAPI*/", json.dumps(os.environ.get("GLOSS_API", "").rstrip("/")))
+                .replace("/*GLOSSAPI*/", json.dumps(gloss_api))
+                .replace("/*CAUTION_TEXT*/", caution)
                 .replace("/*LIBRARY*/", json.dumps(lib, separators=(",", ":"))))
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -171,10 +180,48 @@ def load_pack(path: Path = PACK_PATH) -> dict:
     return lib
 
 
+def write_web_extras(web: Path) -> List[Path]:
+    web.mkdir(parents=True, exist_ok=True)
+    og_src = SITE_TEMPLATE.parent / "og.png"
+    if not og_src.exists():
+        raise FileNotFoundError(f"missing required asset: {og_src}")
+    og_dst = web / "og.png"
+    shutil.copy2(og_src, og_dst)
+
+    sitemap = web / "sitemap.xml"
+    sitemap.write_text(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n"
+        f"  <url><loc>{SITE_URL}</loc></url>\n"
+        "</urlset>\n",
+        encoding="utf-8",
+    )
+
+    page_404 = web / "404.html"
+    page_404.write_text(
+        "<!doctype html>\n"
+        "<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n"
+        "<title>Page not found - Signify</title>\n"
+        "<style>\n"
+        ":root{--bg:#F5F7F8;--ink:#14202B;--accent:#2F5BD3}\n"
+        "body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,\"Segoe UI\",sans-serif}\n"
+        "main{max-width:680px;margin:10vh auto 0;padding:0 16px}\n"
+        "a{color:var(--accent)}\n"
+        "</style></head><body><main>\n"
+        "<h1>Page not found</h1>\n"
+        "<p>The page you requested is not in this project path.</p>\n"
+        "<p><a href=\"/Sign-app/\">Back to Signify</a></p>\n"
+        "</main></body></html>\n",
+        encoding="utf-8",
+    )
+    return [og_dst, sitemap, page_404]
+
+
 def write_pages(lib: dict, rig: Rig, out: Path, web: Optional[Path] = None) -> List[Path]:
     pages = [write_library(lib, out, rig)]
     if web:
         pages.append(write_library(lib, web / "index.html", rig, title="Signify", template=SITE_TEMPLATE, split=True))
+        pages.extend(write_web_extras(web))
     return pages
 
 
