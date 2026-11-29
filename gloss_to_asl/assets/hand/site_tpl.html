@@ -57,6 +57,8 @@ p{margin:0}
 #text{flex:1;min-width:0;height:44px;padding:0 12px;background:var(--surface);border:1px solid var(--rule);border-radius:4px;font-size:16px}
 #text:focus-visible{outline:2px solid var(--accent);outline-offset:0;border-color:var(--accent)}
 #text:disabled{background:transparent}
+.mic-note{margin:0;font-size:13px;line-height:1.5;color:var(--ink-2)}
+.mic-note a{color:var(--ink)}
 .plain{height:44px;padding:0 16px;background:var(--surface);border:1px solid var(--rule);border-radius:4px;font-size:15px;font-weight:500}
 .plain:hover:not(:disabled){border-color:var(--ink-2)}
 .plain:disabled{color:var(--mute);background:transparent}
@@ -108,7 +110,7 @@ p{margin:0}
 #replay:hover{border-color:var(--plate-ink)}
 .app:not([data-state="ready"]) :is(.views,#tones,#replay,#zoom,#style){visibility:hidden}
 
-#loader{position:absolute;left:24px;right:24px;top:50%;transform:translateY(-50%);max-width:380px;color:var(--plate-ink);transition:opacity .2s ease-out}
+#loader{position:absolute;left:24px;right:24px;top:50%;transform:translateY(-50%);max-width:380px;padding:16px;background:var(--plate);border-radius:4px;color:var(--plate-ink);transition:opacity .2s ease-out}
 @media (min-width:960px){#loader{left:48px}}
 #loader[hidden]{display:none}
 @media (max-width:959px){#tones{top:auto;bottom:12px;left:12px;right:auto}#zoom{top:12px}#style{top:52px}}
@@ -161,6 +163,7 @@ p{margin:0}
       <button id="mic" type="button" aria-pressed="false" disabled>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v4M8 21h8"/></svg>
         <span id="micLabel">Start listening</span></button>
+        <p class="mic-note">Speech is handled by your browser, which may send audio to its vendor. <a href="privacy.html">Privacy</a></p>
       <form id="say"><label class="sr" for="text">Type a sentence</label>
         <input id="text" autocomplete="off" spellcheck="false" placeholder="or type a sentence" disabled><button class="plain" disabled>Sign</button></form>
       <p id="status" aria-live="polite"></p>
@@ -212,6 +215,11 @@ if(window.player)started();
 document.addEventListener('playererror',()=>{app.dataset.state='error';$('ldTitle').textContent='The hands could not load';
   $('msg').textContent='Check your internet connection, then reload. The page needs Chrome, Edge, Firefox or Safari with WebGL.';
   $('reload').hidden=false;$('text').disabled=true;$('say').querySelector('button').disabled=true;$('mic').disabled=true;});
+/* Only the core signs failing stops the page. A missing later part just means some sentences cannot be signed. */
+document.addEventListener('signserror',({detail})=>{if(!detail.fatal)return;
+  app.dataset.state='error';$('loader').hidden=false;$('ldTitle').textContent='The signs could not load';
+  $('msg').textContent='Check your internet connection, then reload. The hands loaded, but no sentence can be signed without the signs.';
+  $('reload').hidden=false;$('text').disabled=true;$('say').querySelector('button').disabled=true;$('mic').disabled=true;});
 
 function analyse(text,nlp){
   const g=toGloss(text,LIB,nlp),E=norm(text),st=E.map(()=>({drop:false,asl:-1,moved:false}));
@@ -237,7 +245,8 @@ function english(text,A){let j=0;
 let ready=false;
 const status=$('status');
 const EMPTY_STATUS='Type a word or sentence to sign.';
-document.addEventListener('signed',({detail:{text,nlp,result}})=>{
+document.addEventListener('signed',({detail:{text,nlp,result,unsigned}})=>{
+  if(unsigned)return; /* not signed (a sign is missing): the English and ASL lines keep the last signed sentence */
   const A=analyse(text,nlp||null);
   $('eng').innerHTML=english(tidy(text),A);
   [...$('words').children].forEach((sp,i)=>{const s=A.signs[i];if(!s)return;
@@ -254,10 +263,16 @@ document.addEventListener('signsprogress',({detail:{text}})=>{
 
 const GLOSS_API=/*GLOSSAPI*/;
 const voiced=new Set();
-window.fetchNlp=GLOSS_API?s=>{const c=new AbortController(),t=setTimeout(()=>c.abort(),4000);
-  return fetch(GLOSS_API+'/analyze',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({text:s,source:voiced.delete(s)?'voice':'typed'}),signal:c.signal})
-    .then(r=>r.ok?r.json():Promise.reject()).then(j=>j.words).finally(()=>clearTimeout(t));}:null;
-if(GLOSS_API)fetch(GLOSS_API+'/health').catch(()=>{});
+/* One sentence waits at most 4 seconds for the translator. Network errors, timeouts and HTTP 408, 429 and 5xx are
+   retried inside that time (waits of 0.3 s, then 0.6 s). Other errors, or running out of time, use the built-in rules. */
+window.fetchNlp=GLOSS_API?s=>{const t0=Date.now(),body=JSON.stringify({text:s,source:voiced.delete(s)?'voice':'typed'}),left=()=>4000-(Date.now()-t0);
+  const once=async()=>{const c=new AbortController(),t=setTimeout(()=>c.abort(),left());
+    try{const r=await fetch(GLOSS_API+'/analyze',{method:'POST',headers:{'content-type':'application/json'},body,signal:c.signal});
+      if(!r.ok)throw httpError(r);return (await r.json()).words;}
+    finally{clearTimeout(t);}};
+  return (async()=>{for(let i=1;;i++){try{return await once();}catch(e){if(e.fatal||i>=3||left()<=0)throw e;await sleep(Math.min(300*2**(i-1),left()));}}})();}:null;
+/* The health ping only warms the service up, so after its retries a failure is ignored. */
+if(GLOSS_API)withRetry(()=>fetch(GLOSS_API+'/health',{signal:AbortSignal.timeout(4000)}).then(r=>{if(!r.ok)throw httpError(r);})).catch(()=>{});
 
 const sp=$('speed'),spOut=$('speedOut');
 const showSpeed=()=>{const v=(+sp.value).toFixed(1);spOut.textContent=v+'x';sp.setAttribute('aria-valuetext',v+' times');};

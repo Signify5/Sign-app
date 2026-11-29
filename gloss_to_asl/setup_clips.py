@@ -13,6 +13,7 @@ import urllib3
 
 from gloss_to_asl.animate import ensure_models, extract_motion
 from gloss_to_asl.clips import CLIPS_DIR, INDEX_FILENAME, WLASL_DIR, Clip, ClipIndex
+from gloss_to_asl.netretry import retry
 
 WLASL_JSON_URL = "https://raw.githubusercontent.com/dxli94/WLASL/master/start_kit/WLASL_v0.3.json"
 WLASL_JSON_NAME = "WLASL_v0.3.json"
@@ -29,16 +30,21 @@ def _download(url: str, dest: Path) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(dest.suffix + ".part")
     verify = urlparse(url).netloc.lower() not in INSECURE_HOSTS
-    with requests.get(
-        url, stream=True, timeout=30, headers={"User-Agent": USER_AGENT}, verify=verify
-    ) as resp:
-        resp.raise_for_status()
-        with open(tmp, "wb") as fh:
-            for block in resp.iter_content(chunk_size=1 << 18):
-                fh.write(block)
-    if tmp.stat().st_size == 0:
-        tmp.unlink()
-        raise RuntimeError("empty response")
+
+    def once() -> None:
+        # 30 s timeout per socket read; transient failures are retried with backoff (see netretry).
+        with requests.get(
+            url, stream=True, timeout=30, headers={"User-Agent": USER_AGENT}, verify=verify
+        ) as resp:
+            resp.raise_for_status()
+            with open(tmp, "wb") as fh:
+                for block in resp.iter_content(chunk_size=1 << 18):
+                    fh.write(block)
+        if tmp.stat().st_size == 0:
+            tmp.unlink()
+            raise ConnectionError("empty response")
+
+    retry(once, f"download {url}")
     tmp.replace(dest)
 
 

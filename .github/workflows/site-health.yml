@@ -1,0 +1,28 @@
+name: Site health check
+
+# Checks the live site every 30 minutes. A failed run is the alert: GitHub
+# notifies the account that created this schedule (see docs/monitoring.md).
+
+on:
+  schedule:
+    - cron: "7,37 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+
+      - name: Check the live site
+        run: python .github/scripts/site_check.py

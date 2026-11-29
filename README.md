@@ -19,7 +19,7 @@ Speak English, see it signed in ASL by 3D hands.
 - Fingerspelling for words without a sign
 
 ### 3D signing
-- 1973 ASL signs plus the alphabet A-Z
+- 2,655 signs and phrases plus the alphabet A-Z
 - Realistic 3D hand rendering
 - Motion from real ASL signers
 - Signs quality-checked against ASL-LEX database
@@ -134,7 +134,7 @@ signify/
 │   ├── motion.py            # Data format for sign motion
 │   ├── clips.py             # Data format for sign clips
 │   ├── assets/
-│   │   ├── signs.json.gz    # Motion for all 1,973 signs (joint data only, no video)
+│   │   ├── signs.json.gz    # Motion for all 2,655 signs and phrases (joint data only, no video)
 │   │   └── hand/
 │   │       ├── player_tpl.html      # 3D hand player (Three.js)
 │   │       ├── site_tpl.html        # Website mic page
@@ -154,12 +154,24 @@ signify/
 ├── exports/                 # Created by setup.py, not in the repo
 │   └── library.html         # Player page shown inside the desktop app
 │
-├── .github/workflows/
-│   └── deploy-pages.yml     # Builds web/ and deploys it to GitHub Pages on every push to main
+├── .github/
+│   ├── workflows/
+│   │   ├── deploy-pages.yml     # Tests, then builds web/ and deploys it to GitHub Pages on every push to main
+│   │   ├── site-health.yml      # Checks the live site every 30 minutes
+│   │   └── secret-scan.yml      # Scans the full git history for secrets
+│   ├── scripts/site_check.py    # Health check used by site-health.yml (also run by hand)
+│   └── dependabot.yml           # Weekly dependency update pull requests
 │
-└── web/                     # Website
-    ├── index.html           # Mic page (built by setup.py, not in the repo)
-    └── library.html         # Sign library page (built by setup.py, not in the repo)
+├── docs/                    # Operations: rollback, monitoring, incidents, costs, analytics, dependency audit
+│
+└── web/                     # Website (built by setup.py and the deploy workflow, not in the repo)
+    ├── index.html           # Mic page with the 3D signer
+    ├── privacy.html         # Privacy page
+    ├── terms.html           # Terms of use
+    ├── signs-core.bin       # Sign motion data for the common phrases, loaded first
+    ├── signs.bin            # Sign motion data for every other sign, loaded second
+    ├── body.bin             # Body model data
+    └── og.png, sitemap.xml, 404.html
 ```
 
 ## Requirements
@@ -255,7 +267,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned
 ```
 
 **A word is spelled letter by letter instead of signed**
-That word isn't one of the 1,973 signs, so Signify fingerspells it. This is expected.
+That word isn't one of the signs in the library, so Signify fingerspells it. This is expected.
 
 **The website's mic button doesn't work**
 Use Chrome or Edge, and allow microphone access when the browser asks. Typing a sentence works in any browser.
@@ -270,7 +282,7 @@ Use Chrome or Edge, and allow microphone access when the browser asks. Typing a 
 **Signing**
 - Only the hands and arms are animated. ASL also uses facial expressions, head movement, and body position to carry grammar (for example, raised eyebrows for yes/no questions), and these are not shown.
 - Signs are made in front of the body and don't use space to refer to people or places, so verbs that change direction (like GIVE or HELP) always look the same.
-- The vocabulary is limited to 1,973 signs; any other word is fingerspelled.
+- The vocabulary is limited to the 2,655 signs and phrases in the library; any other word is fingerspelled.
 - Sign motion was tracked from 2D videos, so some signs may be slightly off, especially where the hands overlap or touch the face. Signs that failed the ASL-LEX check are fingerspelled instead.
 - Each sign comes from one signer's video, so regional and personal variations are not represented.
 
@@ -288,7 +300,7 @@ Use Chrome or Edge, and allow microphone access when the browser asks. Typing a 
 
 ## The website
 
-Setup also builds a website in `web/`: a mic page, and a sign library page with every sign, the alphabet and some phrases. The signer opens in the cartoon style, and the "Style" button in the corner switches to the realistic one.
+Setup also builds a website in `web/`: a mic page with the 3D signer, plus the privacy and terms pages. The signer opens in the cartoon style, and the "Style" button in the corner switches to the realistic one.
 
 To try it on your computer:
 
@@ -313,6 +325,16 @@ To host your own copy:
 4. The site appears at `https://<your-user>.github.io/<repo>/` once the run turns green, usually in under a minute.
 
 The workflow runs `python -m gloss_to_asl.library --from-pack --web web`, which builds the pages from `gloss_to_asl/assets/signs.json.gz`. To rebuild the same pages locally, run that command and serve `web/` as above. Any other static host (Netlify, Cloudflare Pages, S3) also works if you serve the contents of `web/` over HTTPS.
+
+## Operations
+
+- [Health check and alerts](docs/monitoring.md): the live site is checked every 30 minutes. Run `python .github/scripts/site_check.py` any time.
+- [Rollback](docs/rollback.md): how to put back the last good version.
+- [Incidents](docs/incidents.md): the postmortem process and template.
+- [Running cost](docs/running-cost.md): GitHub's published limits and the measured data for one visit.
+- [Analytics](docs/analytics.md): there is none today. The owner still has to decide.
+- [Dependency audit](docs/dependency-audit.md): the last OSV check and what it changed.
+- **Secret scanning:** the `Secret scan` workflow runs gitleaks on the full git history on every push and pull request.
 
 ## Licenses and data: read before sharing
 

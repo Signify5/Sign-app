@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import urllib.request
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Union
 
@@ -8,6 +7,7 @@ import cv2
 import numpy as np
 
 from gloss_to_asl.motion import FPS, HANDS, Motion
+from gloss_to_asl.netretry import download
 
 HAND_MODEL_URL = (
     "https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
@@ -36,10 +36,7 @@ class AnimateError(RuntimeError):
 def _ensure(path: Path, url: str) -> Path:
     if path.is_file() and path.stat().st_size > 0:
         return path
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".part")
-    urllib.request.urlretrieve(url, tmp)
-    tmp.replace(path)
+    download(url, path)
     return path
 
 

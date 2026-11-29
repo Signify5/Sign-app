@@ -6,11 +6,12 @@ import gzip
 import hashlib
 import json
 import os
+import re
 import shutil
 import webbrowser
 from html import escape
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Sequence
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -29,7 +30,7 @@ GLOSS_JS = Path(__file__).resolve().parent / "assets" / "hand" / "gloss.js"
 NOUNS_PATH = GLOSS_JS.with_name("nouns.txt")
 PACK_PATH = Path(__file__).resolve().parent / "assets" / "signs.json.gz"
 SITE_URL = "https://signify5.github.io/Sign-app/"
-POLICY_UPDATED = "28 November 2026"
+POLICY_UPDATED = "29 November 2026"
 ISSUES_URL = "https://github.com/Signify5/Sign-app/issues"
 
 PRESETS = [
@@ -139,6 +140,79 @@ def split_blob(pack: dict, folder: Path, name: str) -> dict:
     return out
 
 
+CORE_PART = "signs-core.bin"
+REST_PART = "signs.bin"
+
+
+def sign_rows(signs: Dict[str, List[int]]) -> int:
+    """Animation rows used by the signs: one per frame per hand."""
+    return sum(n * bin(mask).count("1") for _, n, mask in signs.values())
+
+
+def phrase_glosses() -> set:
+    """Glosses named by the built-in phrase table in gloss.js (the app's own list of common phrases)."""
+    m = re.search(r"const PHRASES = (\[.*?\]);", GLOSS_JS.read_text(encoding="utf-8"), re.S)
+    if not m:
+        raise SystemExit(f"no PHRASES table found in {GLOSS_JS.name}")
+    return {g for phrase in json.loads(m.group(1)) for g in phrase["gloss"]}
+
+
+def core_glosses(signs: Dict[str, List[int]]) -> List[str]:
+    """Signs loaded first on the website: every word in the presets and the phrase table that has a sign."""
+    wanted = phrase_glosses()
+    for phrase in PRESETS:
+        wanted.update(preset_match(phrase, set(signs))[0])
+    return [g for g in signs if g in wanted]
+
+
+def split_pack(lib: dict, core: Sequence[str], folder: Path) -> dict:
+    """Splits the sign rows into two files: the core signs first, then every other sign.
+
+    Each sign's rows are copied unchanged, so once both files are loaded the decoded data is identical
+    to the single blob. Sign offsets are renumbered so the core rows come first.
+    """
+    signs = lib["signs"]
+    layout = {name: (dtype, off, size) for name, dtype, off, size in lib["layout"]}
+    raw = gzip.decompress(base64.b64decode(lib["blob"]))
+    bw = (lib["nBones"] - 1) * 3
+
+    def arr(name, cols):
+        dtype, off, size = layout[name]
+        return np.frombuffer(raw, dtype=np.dtype(dtype), count=size, offset=off).reshape(-1, cols)
+
+    head, bones = arr("head", 7), arr("bones", bw)
+    core_set = set(core)
+    order = [[g for g in signs if g in core_set], [g for g in signs if g not in core_set]]
+    new_signs, chunks, rows = {}, ([], []), [0, 0]
+    k = 0
+    for part, names in enumerate(order):
+        for g in names:
+            old, n, mask = signs[g]
+            cnt = n * bin(mask).count("1")
+            chunks[part].append((head[old:old + cnt], bones[old:old + cnt]))
+            new_signs[g] = [k, n, mask]
+            k += cnt
+            rows[part] += cnt
+    if not chunks[0]:
+        raise SystemExit("no core signs: check PRESETS and the phrase table")
+    parts = []
+    for part, name in enumerate([CORE_PART, REST_PART]):
+        h = [c[0] for c in chunks[part]]
+        b = [c[1] for c in chunks[part]]
+        h_all = np.concatenate(h) if h else np.zeros((0, 7), "<i2")
+        b_all = np.concatenate(b) if b else np.zeros((0, bw), "|i1")
+        layout_p, blob = _blob([("head", h_all.astype("<i2").ravel()), ("bones", b_all.astype("|i1").ravel())])
+        data = base64.b64decode(blob)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_bytes(data)
+        parts.append({"url": f"{name}?v={hashlib.sha1(data).hexdigest()[:8]}", "size": len(data),
+                      "rows": rows[part], "layout": layout_p})
+    out = {key: val for key, val in lib.items() if key not in ("blob", "layout")}
+    out["signs"] = new_signs
+    out["parts"] = parts
+    return out
+
+
 def gloss_api_url() -> str:
     return os.environ.get("GLOSS_API", "").rstrip("/")
 
@@ -153,9 +227,11 @@ def write_library(lib: dict, out: Path, rig: Rig, title: str = "ASL signs and al
                "microphone audio to your browser vendor.")
     body = body_json()
     if split:
-        lib = split_blob(lib, Path(out).parent, "signs.bin")
+        lib = split_pack(lib, core_glosses(lib["signs"]), Path(out).parent)
         if body != "null":
             body = json.dumps(split_blob(json.loads(body), Path(out).parent, "body.bin"), separators=(",", ":"))
+    else:
+        lib = {**lib, "rows": sign_rows(lib["signs"])}
     html = template.read_text(encoding="utf-8").replace("<!--NAV-->", nav)
     if "/*ENGINE*/" in html:
         player = TEMPLATE_PATH.read_text(encoding="utf-8")
@@ -246,6 +322,11 @@ def privacy_page(gloss_api: str) -> str:
         "<li>The site's code does not save what you say or type.</li>\n"
         "<li>The site loads a few outside services, listed below.</li>\n"
         "</ul>\n"
+        "<h2>Contacted when the page opens</h2>\n"
+        "<p>When the page opens, your browser contacts GitHub Pages (the page and its sign data), "
+        "fonts.googleapis.com and fonts.gstatic.com (Google Fonts), and cdn.jsdelivr.net (jsDelivr, for the 3D engine). "
+        "Nothing else is contacted on load"
+        " except the translator service's health check, if this copy was built with one.</p>\n"
         "<h2>What leaves your device</h2>\n"
         "<ul>\n"
         "<li><b>GitHub Pages</b> hosts the site. Like any web host, GitHub receives the requests your browser "
@@ -267,11 +348,18 @@ def privacy_page(gloss_api: str) -> str:
         "<li><code>signify.speed</code>: the signing speed slider, from 0.5 to 2.5. The page writes it each time "
         "it loads, using 1.5 unless you have moved the slider.</li>\n"
         "<li><code>signify-style</code>: whether the signer is shown as cartoon (<code>toon</code>) or realistic "
-        "(<code>real</code>). It is set to <code>toon</code> on your first visit unless you choose realistic. "
-        "It applies to the signer's body model, which the default build includes.</li>\n"
+        "(<code>real</code>). It is set to <code>toon</code> on your first visit unless you choose realistic.</li>\n"
         "</ul>\n"
+        "<p>The site's code uses no other browser storage: no cookies, no session storage and no IndexedDB.</p>\n"
         "<p>The sentences you say or type are kept in memory only while the page is open. They are not written "
         "to storage.</p>\n"
+        "<h2>How long data is kept</h2>\n"
+        "<ul>\n"
+        "<li>The default build has no server of its own that receives what you say or type.</li>\n"
+        "<li>Your two settings stay in your browser until you clear them (see below).</li>\n"
+        "<li>GitHub, Google, jsDelivr and your browser's speech service keep their own logs under their own "
+        "policies. This page does not know how long they keep them.</li>\n"
+        "</ul>\n"
         "<h2>Clearing stored settings</h2>\n"
         "<p>Clear the site data for signify5.github.io in your browser settings, or delete the two keys above in "
         "the browser's developer tools. The site has no button for this. Without them, the page uses its default "
@@ -284,8 +372,8 @@ def privacy_page(gloss_api: str) -> str:
         "those.</li>\n"
         "</ul>\n"
         "<h2>Children</h2>\n"
-        "<p>The site does not ask for a name, email address, age or other personal details, and it does not check "
-        "age. The microphone button sends voice to the browser's speech recognition, as described above. A parent "
+        "<p>The site's own code does not collect personal information. It does not ask for a name, email address, "
+        "age or other personal details, and it does not check age. The microphone button sends voice to the browser's speech recognition, as described above. A parent "
         "or guardian who is concerned can leave the microphone button alone and clear the stored settings.</p>\n"
         "<h2>Changes</h2>\n"
         f"<p>This page was last updated on {POLICY_UPDATED}. It changes when the site's code changes.</p>\n"
@@ -391,20 +479,28 @@ def write_pages(lib: dict, rig: Rig, out: Path, web: Optional[Path] = None) -> L
     return pages
 
 
+def preset_match(phrase: str, vocab: set) -> Tuple[List[str], List[str]]:
+    """Greedy longest match of up to 4 words, as in the sign list. Returns (glosses used, words with no sign)."""
+    words = phrase.split()
+    used, missing, i = [], [], 0
+    while i < len(words):
+        for n in range(min(4, len(words) - i), 0, -1):
+            if " ".join(words[i:i + n]) in vocab:
+                used.append(" ".join(words[i:i + n]))
+                i += n
+                break
+        else:
+            missing.append(words[i])
+            i += 1
+    return used, missing
+
+
 def check_presets(glosses: Sequence[str]) -> None:
     vocab = set(glosses)
     for phrase in PRESETS:
-        words = phrase.split()
-        i = 0
-        while i < len(words):
-            for n in range(min(4, len(words) - i), 0, -1):
-                if " ".join(words[i:i + n]) in vocab:
-                    i += n
-                    break
-            else:
-                if words[i] not in SPELLED:
-                    raise SystemExit(f"preset {phrase!r}: no sign for {words[i]!r}")
-                i += 1
+        for word in preset_match(phrase, vocab)[1]:
+            if word not in SPELLED:
+                raise SystemExit(f"preset {phrase!r}: no sign for {word!r}")
 
 
 def main(argv: Optional[List[str]] = None) -> None:
