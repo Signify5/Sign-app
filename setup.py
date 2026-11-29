@@ -46,14 +46,9 @@ def bootstrap(argv: list) -> None:
 
 
 def download(url: str, dest: Path) -> None:
-    import requests
-    tmp = dest.with_suffix(dest.suffix + ".part")
-    with requests.get(url, stream=True, timeout=60) as resp:
-        resp.raise_for_status()
-        with open(tmp, "wb") as fh:
-            for block in resp.iter_content(chunk_size=1 << 20):
-                fh.write(block)
-    tmp.replace(dest)
+    # netretry is stdlib-only, so this import needs no package from requirements.txt.
+    from gloss_to_asl.netretry import download as download_with_retry
+    download_with_retry(url, dest)
 
 
 def setup_speech_models() -> None:

@@ -78,11 +78,17 @@ def download(url: str, dest: Path, timeout: float = DEFAULT_TIMEOUT_S,
 
     def once() -> None:
         with urllib.request.urlopen(urllib.request.Request(url), timeout=timeout) as resp, open(tmp, "wb") as fh:
-            shutil.copyfileobj(resp, fh)
-        if tmp.stat().st_size == 0:
-            tmp.unlink()
-            raise ConnectionError("empty response")
+            shutil.copyfileobj(resp, fh)  # a cut-off body ends early without an error, so check the size below
+            expected = resp.headers.get("Content-Length")
+        got = tmp.stat().st_size
+        if got == 0 or (expected is not None and got != int(expected)):
+            tmp.unlink(missing_ok=True)
+            raise ConnectionError(f"incomplete download ({got} of {expected or '?'} bytes)")
 
-    retry(once, f"download {url}", sleep=sleep)
+    try:
+        retry(once, f"download {url}", sleep=sleep)
+    except BaseException:  # give up for good: remove the partial .part file too
+        tmp.unlink(missing_ok=True)
+        raise
     tmp.replace(dest)
     return dest
