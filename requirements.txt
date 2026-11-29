@@ -14,6 +14,6 @@ scipy>=1.11
 
 # requests and pytest floors are past known OSV advisories (see docs/dependency-audit.md).
 requests>=2.33.0
-pip-system-certs>=4.0
+pip-system-certs>=5.3
 
 pytest>=9.0.3
