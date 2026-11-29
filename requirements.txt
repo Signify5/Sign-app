@@ -2,7 +2,7 @@ PySide6>=6.6
 sounddevice>=0.4.6
 numpy>=1.26
 soundfile>=0.12
-silero-vad>=5.1
+silero-vad>=6.3
 vosk>=0.3.45
 
 spacy>=3.7
