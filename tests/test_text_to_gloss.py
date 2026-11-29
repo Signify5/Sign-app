@@ -69,6 +69,14 @@ class AnalyzeTests(unittest.TestCase):
         rows = translate.analyze("I don\u2019t know", nlp=fake_nlp)
         self.assertEqual([r["word"] for r in rows], ["I", "DON'T", "KNOW"])
 
+    # Known gap: _QUOTES in translate.py maps only U+2018, U+2019 and the backtick. gloss.js
+    # reads U+02BC and U+FF07 as apostrophes too, so the two sides disagree on the words.
+    @unittest.expectedFailure
+    def test_modifier_letter_and_fullwidth_apostrophes_become_ascii(self):
+        for apos in ("\u02bc", "\uff07"):
+            rows = translate.analyze("I don" + apos + "t know", nlp=fake_nlp)
+            self.assertEqual([r["word"] for r in rows], ["I", "DON'T", "KNOW"], hex(ord(apos)))
+
     def test_negation_flag_comes_from_the_neg_dependency(self):
         rows = translate.analyze("I do not know", nlp=fake_nlp)
         by_word = {r["word"]: r for r in rows}

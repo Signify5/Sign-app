@@ -196,9 +196,7 @@ p{margin:0}
 (()=>{
 const $=id=>document.getElementById(id);
 const esc=s=>s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]);
-const CURLY=new RegExp('['+String.fromCharCode(0x2018,0x2019)+'`]','g');
-const norm=s=>s.toUpperCase().replace(CURLY,"'").replace(/[^A-Z0-9' ]+/g,' ').split(/\s+/)
-  .map(x=>x.replace(/^'+|'+$/g,'')).filter(Boolean);
+const norm=s=>glossWords(s);  /* same tokeniser as toGloss, so word counts and apostrophes always agree */
 const tidy=s=>{if(s===s.toUpperCase())s=s.toLowerCase();return s.charAt(0).toUpperCase()+s.slice(1);};
 
 const app=$('app'),bar=$('ldBar'),SR=window.SpeechRecognition||window.webkitSpeechRecognition;
