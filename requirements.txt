@@ -10,7 +10,7 @@ en_core_web_sm @ https://github.com/explosion/spacy-models/releases/download/en_
 
 mediapipe>=0.10
 opencv-python>=4.9
-scipy>=1.11
+scipy>=1.18.1
 
 # requests and pytest floors are past known OSV advisories (see docs/dependency-audit.md).
 requests>=2.33.0
