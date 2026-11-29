@@ -11,7 +11,7 @@ const zlib = require('node:zlib');
 
 const GLOSS_PATH = path.join(__dirname, '..', 'gloss_to_asl', 'assets', 'hand', 'gloss.js');
 const PACK_PATH = path.join(__dirname, '..', 'gloss_to_asl', 'assets', 'signs.json.gz');
-const {toGloss} = require(GLOSS_PATH);
+const {toGloss, glossWords} = require(GLOSS_PATH);
 
 // Small lexicon for unit tests. Sign values only need to be truthy.
 const S = {};
@@ -118,13 +118,53 @@ test('a backtick is read as an apostrophe', () => {
   assert.deepEqual(labels(toGloss('I don`t want', pack())), labels(toGloss('I don\'t want', pack())));
 });
 
-// Known defect: curly apostrophes (U+2018 / U+2019) are not normalised in words(),
-// so "don\u2019t" splits into DON and T and is fingerspelled. Python's translate.py
-// and the page's norm() both treat them as apostrophes. Marked as TODO (expected failure).
-test('curly apostrophes give the same gloss as straight ones', {
-  todo: 'known bug: gloss.js words() maps only ASCII apostrophes (see the regex in words())',
-}, () => {
+// Smart punctuation from phones and keyboards: U+2018, U+2019, U+02BC and fullwidth U+FF07.
+// All of them must read as the ASCII apostrophe, so "don\u2019t" is one word, not DON + T.
+const APOS_VARIANTS = ['\u2018', '\u2019', '\u02BC', '\uFF07'];
+
+test('curly apostrophes give the same gloss as straight ones', () => {
   const straight = labels(toGloss('I don\'t want', pack()));
-  const curly = labels(toGloss('I don\u2019t want', pack()));
-  assert.deepEqual(curly, straight);
+  assert.deepEqual(straight, ['ME', 'DON\'T WANT']);
+  for (const apos of APOS_VARIANTS) {
+    const curly = labels(toGloss('I don' + apos + 't want', pack()));
+    assert.deepEqual(curly, straight, 'U+' + apos.charCodeAt(0).toString(16).toUpperCase());
+  }
+});
+
+test('glossWords reads every apostrophe variant as one ASCII apostrophe', () => {
+  for (const apos of APOS_VARIANTS) {
+    assert.deepEqual(glossWords('don' + apos + 't'), ['DON\'T'], JSON.stringify(apos));
+    assert.deepEqual(glossWords('Don' + apos + 't stop'), ['DON\'T', 'STOP']);
+  }
+  assert.deepEqual(glossWords('don\'t'), ['DON\'T']);
+});
+
+test('don\'t, I\'m and can\'t stay one word with curly apostrophes', () => {
+  assert.deepEqual(labels(toGloss('I\u2019m hungry', pack())), ['ME', 'HUNGRY']);
+  assert.deepEqual(labels(toGloss('I\u2019m hungry', pack())), labels(toGloss('I\'m hungry', pack())));
+  assert.deepEqual(labels(toGloss('I can\u2019t go', pack())), ['ME', 'CANNOT', 'GO']);
+  assert.deepEqual(labels(toGloss('I can\u2019t go', pack())), labels(toGloss('I can\'t go', pack())));
+  assert.deepEqual(labels(toGloss('I don\u2019t know', pack())), labels(toGloss('I don\'t know', pack())));
+});
+
+test('a possessive keeps its \'S with a curly apostrophe', () => {
+  assert.deepEqual(glossWords('John\u2019s dog'), ['JOHN\'S', 'DOG']);
+  assert.deepEqual(labels(toGloss('John\u2019s dog', pack())), labels(toGloss('John\'s dog', pack())));
+  // A plural possessive ends in a curly apostrophe; the trailing one is dropped, as with ASCII.
+  assert.deepEqual(glossWords('dogs\u2019 bowl'), ['DOGS', 'BOWL']);
+});
+
+test('words quoted in curly single quotes read as the plain word', () => {
+  assert.deepEqual(glossWords('\u2018hello\u2019 there'), ['HELLO', 'THERE']);
+  assert.deepEqual(labels(toGloss('She said \u2018hello\u2019 to me', pack())),
+    labels(toGloss('She said \'hello\' to me', pack())));
+});
+
+test('the page tokeniser is the same function as toGloss (window.glossWords)', () => {
+  const src = fs.readFileSync(GLOSS_PATH, 'utf8');
+  const sandbox = {window: {}};
+  vm.createContext(sandbox);
+  vm.runInContext(src, sandbox, {filename: 'gloss.js'});
+  assert.equal(typeof sandbox.window.glossWords, 'function');
+  assert.deepEqual(Array.from(sandbox.window.glossWords('don\u2019t')), ['DON\'T']);
 });

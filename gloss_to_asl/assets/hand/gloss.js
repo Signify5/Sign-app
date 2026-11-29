@@ -45,8 +45,13 @@
   }
 
 
+  /* Single entry point for text (typed or spoken). Smart punctuation is read as the ASCII apostrophe:
+     U+2018 and U+2019 (curly quotes, what phones insert), U+02BC (modifier letter apostrophe) and
+     U+FF07 (fullwidth apostrophe). The backtick is kept as before. The page's own tokeniser calls
+     glossWords too, so the struck-through English display lines up with the signs. */
+  const APOS = /[\u2018\u2019\u02BC\uFF07`]/g;
   function words(s) {
-    return s.toUpperCase().replace(/[''`]/g, "'").replace(/[^A-Z0-9' ]+/g, ' ').split(/\s+/)
+    return s.toUpperCase().replace(APOS, "'").replace(/[^A-Z0-9' ]+/g, ' ').split(/\s+/)
       .map(x => x.replace(/^'+|'+$/g, '')).filter(Boolean);
   }
 
@@ -226,5 +231,6 @@
   }
 
   root.toGloss = toGloss;
-  if (typeof module !== 'undefined') module.exports = {toGloss};
+  root.glossWords = words;
+  if (typeof module !== 'undefined') module.exports = {toGloss, glossWords: words};
 })(typeof window !== 'undefined' ? window : globalThis);
