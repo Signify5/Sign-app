@@ -28,6 +28,8 @@ recordings/
 .DS_Store
 
 tests/
+# The top-level tests of the shipped app are tracked; CI runs them before deploying.
+!/tests/
 pytest.ini
 gloss_to_asl/assets/makehuman/
 

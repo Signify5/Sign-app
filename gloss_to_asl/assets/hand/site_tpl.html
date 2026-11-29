@@ -180,6 +180,7 @@ p{margin:0}
     <dt>body</dt><dd><a href="https://www.makehumancommunity.org/" target="_blank" rel="noopener">MakeHuman</a> base mesh, skeleton, eyes and hair (by culturalibre), CC0. Shirt, eyebrows and eyelashes are generated.</dd>
     <dt>motion</dt><dd>Tracked from <a href="https://github.com/dxli94/WLASL" target="_blank" rel="noopener">WLASL</a> sign videos (Li et al., WACV 2020) and <a href="https://aslsignbank.com" target="_blank" rel="noopener">ASL Signbank</a> videos (CC BY-NC-SA 4.0), used for academic study.<span id="abcCredit" hidden> Letters are authored handshapes.</span></dd>
     <dt>licenses</dt><dd>Code is GPL-3.0 (<a href="https://github.com/Signify5/Sign-app/blob/main/LICENSE" target="_blank" rel="noopener">LICENSE</a>). Sign data is for non-commercial, academic use only; see <a href="https://github.com/Signify5/Sign-app#licenses-and-data-read-before-sharing" target="_blank" rel="noopener">licenses and data</a>.</dd>
+    <dt>policy</dt><dd><a href="privacy.html">Privacy</a> and <a href="terms.html">terms of use</a></dd>
     <dt>caution</dt><dd>/*CAUTION_TEXT*/</dd>
   </dl>
 
@@ -204,15 +205,15 @@ const app=$('app'),bar=$('ldBar'),SR=window.SpeechRecognition||window.webkitSpee
 const progress=k=>{bar.classList.remove('wait');bar.style.transform='scaleX('+Math.max(k/4,.25)+')';};
 progress(1);
 document.addEventListener('loadstep',e=>progress(e.detail.k+1));
-function started(){if(app.dataset.state==='ready')return;progress(4);
-  setTimeout(()=>{app.dataset.state='ready';$('ldTitle').textContent='Ready';
+function started(){if(app.dataset.state!=='loading')return;progress(4);
+  setTimeout(()=>{if(app.dataset.state!=='loading')return;app.dataset.state='ready';$('ldTitle').textContent='Ready';
     $('text').disabled=false;$('say').querySelector('button').disabled=false;if(SR)$('mic').disabled=false;
     setTimeout(()=>{$('loader').hidden=true;},300);},250);}
 document.addEventListener('playerready',started);
 if(window.player)started();
 document.addEventListener('playererror',()=>{app.dataset.state='error';$('ldTitle').textContent='The hands could not load';
   $('msg').textContent='Check your internet connection, then reload. The page needs Chrome, Edge, Firefox or Safari with WebGL.';
-  $('reload').hidden=false;});
+  $('reload').hidden=false;$('text').disabled=true;$('say').querySelector('button').disabled=true;$('mic').disabled=true;});
 
 function analyse(text,nlp){
   const g=toGloss(text,LIB,nlp),E=norm(text),st=E.map(()=>({drop:false,asl:-1,moved:false}));
@@ -246,6 +247,12 @@ document.addEventListener('signed',({detail:{text,nlp,result}})=>{
   if(result&&result.items&&result.items.length&&status.textContent===EMPTY_STATUS)status.textContent='';
   if(!ready){ready=true;if($('loop').getAttribute('aria-pressed')==='true')$('loop').click();}
 });
+/* Shows the real sign download progress, but never overwrites another status message (e.g. "Listening"). */
+let signMsg=null;
+document.addEventListener('signsprogress',({detail:{text}})=>{
+  if(!text){if(status.textContent===signMsg)status.textContent='';signMsg=null;return;}
+  if(status.textContent===''||status.textContent===signMsg){signMsg=text;status.textContent=text;}
+});
 
 const GLOSS_API=/*GLOSSAPI*/;
 const voiced=new Set();
@@ -261,7 +268,7 @@ sp.addEventListener('input',()=>{showSpeed();try{localStorage.setItem('signify.s
 showSpeed();sp.dispatchEvent(new Event('input'));
 
 const queue=[];let spoken=false,pending=false;
-const busy=()=>{const p=window.player;return !p||!p.tl||pending||spoken&&p.t<p.tl.n-1;};
+const busy=()=>{const p=window.player;return !p||!p.tl||!window.signText||pending||spoken&&p.t<p.tl.n-1;};
 const next=()=>{spoken=true;pending=true;signText(queue.shift());};
 document.addEventListener('signed',()=>{pending=false;});
 setInterval(()=>{if(ready&&queue.length&&!busy())next();},100);

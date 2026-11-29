@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import webbrowser
+from html import escape
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence
 
@@ -28,6 +29,8 @@ GLOSS_JS = Path(__file__).resolve().parent / "assets" / "hand" / "gloss.js"
 NOUNS_PATH = GLOSS_JS.with_name("nouns.txt")
 PACK_PATH = Path(__file__).resolve().parent / "assets" / "signs.json.gz"
 SITE_URL = "https://signify5.github.io/Sign-app/"
+POLICY_UPDATED = "28 November 2026"
+ISSUES_URL = "https://github.com/Signify5/Sign-app/issues"
 
 PRESETS = [
     "HELLO NICE MEET YOU",
@@ -132,12 +135,17 @@ def split_blob(pack: dict, folder: Path, name: str) -> dict:
     (folder / name).write_bytes(raw)
     out = {k: v for k, v in pack.items() if k != "blob"}
     out["url"] = f"{name}?v={hashlib.sha1(raw).hexdigest()[:8]}"
+    out["size"] = len(raw)
     return out
+
+
+def gloss_api_url() -> str:
+    return os.environ.get("GLOSS_API", "").rstrip("/")
 
 
 def write_library(lib: dict, out: Path, rig: Rig, title: str = "ASL signs and alphabet",
                   template: Path = TEMPLATE_PATH, nav: str = "", split: bool = False) -> Path:
-    gloss_api = os.environ.get("GLOSS_API", "").rstrip("/")
+    gloss_api = gloss_api_url()
     caution = ("Sentences you say or type are sent to the translator service to help improve the translator. "
                "Browser speech recognition may send microphone audio to your browser vendor."
                if gloss_api else
@@ -180,6 +188,157 @@ def load_pack(path: Path = PACK_PATH) -> dict:
     return lib
 
 
+LEGAL_CSS = """:root{--bg:#F5F7F8;--surface:#FFFFFF;--ink:#14202B;--ink-2:#4E5B68;--rule:#DCE2E7;--accent:#2F5BD3;--sans:"Instrument Sans",system-ui,-apple-system,"Segoe UI",sans-serif;--mono:"JetBrains Mono",ui-monospace,Consolas,monospace}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 var(--sans);-webkit-font-smoothing:antialiased}
+a{color:var(--accent);text-underline-offset:3px}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.brand{padding:14px 16px;border-bottom:1px solid var(--rule)}
+.brand a{font-size:19px;font-weight:600;letter-spacing:-.01em;color:var(--ink);text-decoration:none}
+main{max-width:680px;margin:0 auto;padding:24px 16px 48px;overflow-wrap:anywhere}
+h1{margin:0 0 8px;font-size:28px;line-height:1.25;font-weight:600;letter-spacing:-.01em}
+h2{margin:32px 0 8px;font-size:19px;font-weight:600;line-height:1.3}
+p{margin:0 0 12px}
+ul{margin:0 0 12px;padding-left:20px}
+li{margin:0 0 8px}
+.meta{margin:0 0 16px;font-size:14px;color:var(--ink-2)}
+code{font:14px var(--mono);background:var(--surface);border:1px solid var(--rule);border-radius:3px;padding:0 4px}
+.foot{margin-top:40px;padding-top:16px;border-top:1px solid var(--rule);font-size:14px;color:var(--ink-2)}
+"""
+
+
+def _legal_page(title: str, description: str, body: str, other: str) -> str:
+    return ("<!doctype html>\n"
+            "<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n"
+            f"<title>{title} - Signify</title>\n"
+            f"<meta name=\"description\" content=\"{description}\">\n"
+            "<meta name=\"color-scheme\" content=\"light\">\n"
+            "<link rel=\"icon\" href=\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E"
+            "%3Crect width='64' height='64' rx='12' fill='%230F2A5C'/%3E%3Ccircle cx='32' cy='32' r='14' fill='%23F2C14E'/%3E%3C/svg%3E\">\n"
+            f"<style>\n{LEGAL_CSS}</style></head><body>\n"
+            "<header class=\"brand\"><a href=\"./\">Signify</a></header>\n"
+            f"<main>\n<h1>{title}</h1>\n<p class=\"meta\">Last updated {POLICY_UPDATED}.</p>\n{body}"
+            f"<nav class=\"foot\">{other}</nav>\n"
+            "</main></body></html>\n")
+
+
+def privacy_page(gloss_api: str) -> str:
+    if gloss_api:
+        url = escape(gloss_api)
+        service = (
+            "<h2>Translator service</h2>\n"
+            f"<p>This copy of the site was built with a translator service at <code>{url}</code>. "
+            "For each sentence you say or type, the page sends that sentence "
+            f"and whether it was spoken or typed to <code>{url}/analyze</code>. "
+            f"When the page loads, it also sends a request to <code>{url}/health</code>. "
+            "If the service fails or does not answer within 4 seconds, the page uses its built-in rules instead. "
+            "How long that service keeps sentences is not described on this page.</p>\n")
+    else:
+        service = (
+            "<h2>Translator service</h2>\n"
+            "<p>This copy of the site was built without a translator service. Sentences are analyzed in your "
+            "browser and are not sent to any translator service.</p>\n")
+    body = (
+        "<h2>The short version</h2>\n"
+        "<ul>\n"
+        "<li>Signify has no accounts, no sign-up and no login.</li>\n"
+        "<li>The site's code sets no cookies and includes no analytics or advertising code.</li>\n"
+        "<li>The site's code does not save what you say or type.</li>\n"
+        "<li>The site loads a few outside services, listed below.</li>\n"
+        "</ul>\n"
+        "<h2>What leaves your device</h2>\n"
+        "<ul>\n"
+        "<li><b>GitHub Pages</b> hosts the site. Like any web host, GitHub receives the requests your browser "
+        "makes to load the pages, including your IP address, and may keep server logs. This project's code does "
+        "not control those logs.</li>\n"
+        "<li><b>Google Fonts</b>: the page loads fonts from fonts.googleapis.com and fonts.gstatic.com, so Google "
+        "receives your IP address and browser details.</li>\n"
+        "<li><b>jsDelivr</b>: the 3D engine (Three.js 0.147.0) loads from cdn.jsdelivr.net, so jsDelivr receives "
+        "your IP address and browser details.</li>\n"
+        "<li><b>Browser speech recognition</b>: when you press Start listening, your browser's speech recognition "
+        "hears your voice. The project README says this sends your voice to Google or Microsoft to turn it into "
+        "text. The site's code does not record audio. What those companies keep is up to them.</li>\n"
+        "<li><b>Credit links</b> go to other sites only when you click them.</li>\n"
+        "</ul>\n"
+        + service +
+        "<h2>What is stored in your browser</h2>\n"
+        "<p>The site saves two settings in your browser's local storage. It saves nothing else.</p>\n"
+        "<ul>\n"
+        "<li><code>signify.speed</code>: the signing speed slider, from 0.5 to 2.5. The page writes it each time "
+        "it loads, using 1.5 unless you have moved the slider.</li>\n"
+        "<li><code>signify-style</code>: whether the signer is shown as cartoon (<code>toon</code>) or realistic "
+        "(<code>real</code>). It is set to <code>toon</code> on your first visit unless you choose realistic. "
+        "It applies to the signer's body model, which the default build includes.</li>\n"
+        "</ul>\n"
+        "<p>The sentences you say or type are kept in memory only while the page is open. They are not written "
+        "to storage.</p>\n"
+        "<h2>Clearing stored settings</h2>\n"
+        "<p>Clear the site data for signify5.github.io in your browser settings, or delete the two keys above in "
+        "the browser's developer tools. The site has no button for this. Without them, the page uses its default "
+        "settings.</p>\n"
+        "<h2>Cookies, analytics and ads</h2>\n"
+        "<ul>\n"
+        "<li>The site's code sets no cookies.</li>\n"
+        "<li>The site has no analytics or tracking code and no advertising code.</li>\n"
+        "<li>The outside services above may set their own cookies or keep their own logs. This page cannot see "
+        "those.</li>\n"
+        "</ul>\n"
+        "<h2>Children</h2>\n"
+        "<p>The site does not ask for a name, email address, age or other personal details, and it does not check "
+        "age. The microphone button sends voice to the browser's speech recognition, as described above. A parent "
+        "or guardian who is concerned can leave the microphone button alone and clear the stored settings.</p>\n"
+        "<h2>Changes</h2>\n"
+        f"<p>This page was last updated on {POLICY_UPDATED}. It changes when the site's code changes.</p>\n"
+        "<h2>Contact</h2>\n"
+        f"<p>For questions about this page or the site, open an issue at <a href=\"{ISSUES_URL}\">{ISSUES_URL}</a>.</p>\n")
+    return _legal_page("Privacy", "How the Signify website handles your data.", body,
+                       "<a href=\"terms.html\">Terms of use</a>")
+
+
+def terms_page() -> str:
+    body = (
+        "<h2>Code</h2>\n"
+        "<p>The code is free software under the GNU General Public License version 3 (GPL-3.0). See "
+        "<a href=\"https://github.com/Signify5/Sign-app/blob/main/LICENSE\">LICENSE</a>. You may use, study, change "
+        "and share the code under that license.</p>\n"
+        "<h2>Sign data</h2>\n"
+        "<p>The signs are motion data tracked from WLASL and ASL Signbank sign videos. The 3D hands are MakeHuman "
+        "models (CC0).</p>\n"
+        "<ul>\n"
+        "<li>Sign data is for non-commercial, academic use only.</li>\n"
+        "<li>If you use or share sign data, credit its sources and follow their licenses: WLASL (Li et al., "
+        "\"Word-level Deep Sign Language Recognition from Video\", WACV 2020, <a href=\"https://github.com/dxli94/WLASL\">"
+        "github.com/dxli94/WLASL</a>), ASL Signbank (CC BY-NC-SA 4.0, <a href=\"https://aslsignbank.com\">"
+        "aslsignbank.com</a>), and MakeHuman (CC0).</li>\n"
+        "<li>The project's license notes are in the README section "
+        "<a href=\"https://github.com/Signify5/Sign-app#licenses-and-data-read-before-sharing\">Licenses and data</a>.</li>\n"
+        "</ul>\n"
+        "<h2>Not a replacement for an interpreter</h2>\n"
+        "<p>Signify is not a replacement for a human ASL interpreter. The signs are machine-tracked and have not "
+        "been checked by a signer. The translations are made by a rule-based program and have not been checked by a "
+        "Deaf signer. Use a qualified human interpreter when accuracy matters.</p>\n"
+        "<h2>Translations can be wrong</h2>\n"
+        "<ul>\n"
+        "<li>The word-order rules handle simple sentences. More complex ASL grammar is not supported.</li>\n"
+        "<li>Words without a sign are spelled letter by letter.</li>\n"
+        "<li>Speech recognition can mishear words, especially with background noise, strong accents or fast speech.</li>\n"
+        "<li>The signer is a 3D model. Its face and body movements are generated by rules and may not show ASL "
+        "grammar the way a Deaf signer would.</li>\n"
+        "</ul>\n"
+        "<h2>No warranty</h2>\n"
+        "<p>The website and its code are provided \"as is\", without warranty of any kind, to the extent the law "
+        "allows. Sections 15 and 16 of the GPL-3.0 license in LICENSE cover warranty and liability for the code. You "
+        "use the site at your own risk.</p>\n"
+        "<h2>Links to other sites</h2>\n"
+        "<p>The credit links go to other websites with their own terms. Signify does not control them.</p>\n"
+        "<h2>Changes</h2>\n"
+        f"<p>This page was last updated on {POLICY_UPDATED}.</p>\n"
+        "<h2>Contact</h2>\n"
+        f"<p>For questions, open an issue at <a href=\"{ISSUES_URL}\">{ISSUES_URL}</a>.</p>\n")
+    return _legal_page("Terms of use", "Terms for using the Signify website and its sign data.", body,
+                       "<a href=\"privacy.html\">Privacy</a>")
+
+
 def write_web_extras(web: Path) -> List[Path]:
     web.mkdir(parents=True, exist_ok=True)
     og_src = SITE_TEMPLATE.parent / "og.png"
@@ -193,6 +352,8 @@ def write_web_extras(web: Path) -> List[Path]:
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
         "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n"
         f"  <url><loc>{SITE_URL}</loc></url>\n"
+        f"  <url><loc>{SITE_URL}privacy.html</loc></url>\n"
+        f"  <url><loc>{SITE_URL}terms.html</loc></url>\n"
         "</urlset>\n",
         encoding="utf-8",
     )
@@ -214,7 +375,12 @@ def write_web_extras(web: Path) -> List[Path]:
         "</main></body></html>\n",
         encoding="utf-8",
     )
-    return [og_dst, sitemap, page_404]
+
+    privacy = web / "privacy.html"
+    privacy.write_text(privacy_page(gloss_api_url()), encoding="utf-8")
+    terms = web / "terms.html"
+    terms.write_text(terms_page(), encoding="utf-8")
+    return [og_dst, sitemap, page_404, privacy, terms]
 
 
 def write_pages(lib: dict, rig: Rig, out: Path, web: Optional[Path] = None) -> List[Path]:

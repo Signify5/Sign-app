@@ -1,0 +1,241 @@
+"""Tests for the website build: python -m gloss_to_asl.library --from-pack --web <dir>.
+
+Needs only numpy and scipy (the same as CI). The page smoke check needs node and is skipped without it.
+"""
+from __future__ import annotations
+
+import gzip
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from html.parser import HTMLParser
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+if str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
+
+SITE_TPL = REPO / "gloss_to_asl" / "assets" / "hand" / "site_tpl.html"
+PLAYER_TPL = REPO / "gloss_to_asl" / "assets" / "hand" / "player_tpl.html"
+PACK = REPO / "gloss_to_asl" / "assets" / "signs.json.gz"
+SITE_URL = "https://signify5.github.io/Sign-app/"
+
+CAUTION_NO_API = ("This site does not save the sentences you say or type. Browser speech recognition may send "
+                  "microphone audio to your browser vendor.")
+CAUTION_API = ("Sentences you say or type are sent to the translator service to help improve the translator. "
+               "Browser speech recognition may send microphone audio to your browser vendor.")
+GLOSS_API_VALUE = "https://gloss.example.test/api/"
+
+# Every placeholder the two templates are expected to contain. If a template renames one,
+# the "no placeholders left" test would otherwise pass vacuously.
+EXPECTED_PLACEHOLDERS = {
+    SITE_TPL: {"ENGINE", "TITLE", "CAUTION_TEXT", "GLOSSAPI"},
+    PLAYER_TPL: {"TITLE", "RIG", "TIMELINE", "LIBRARY", "BODY", "GLOSS"},
+}
+PLACEHOLDER = re.compile(r"/\*([A-Z_]+)\*/")
+
+
+def node_path():
+    return shutil.which("node")
+
+
+def _has(needle: str, page: str, label: str) -> bool:
+    # Short failure message: unittest would otherwise print the whole page.
+    return needle in page or _fail(f"{label}: expected text not found: {needle[:120]!r}")
+
+
+def _fail(message: str) -> bool:
+    raise AssertionError(message)
+
+
+class _IdCollector(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.ids = set()
+        self.title = ""
+        self._in_title = False
+        self.scripts_inline = 0
+
+    def handle_starttag(self, tag, attrs):
+        d = dict(attrs)
+        if "id" in d:
+            self.ids.add(d["id"])
+        if tag == "title":
+            self._in_title = True
+        if tag == "script" and "src" not in d and d.get("type") != "application/ld+json":
+            self.scripts_inline += 1
+
+    def handle_endtag(self, tag):
+        if tag == "title":
+            self._in_title = False
+
+    def handle_data(self, data):
+        if self._in_title:
+            self.title += data
+
+
+def _library_json(html: str) -> dict:
+    # The player script declares: const RIG=...,TL0=...,LIB=<json>,BODYRIG=...
+    m = re.search(r"LIB=(\{.*\}),BODYRIG=", html)
+    if not m:
+        raise AssertionError("LIB json not found in page")
+    return json.loads(m.group(1))
+
+
+def _run_build(out_dir: Path, gloss_api: str | None):
+    env = dict(os.environ)
+    env.pop("GLOSS_API", None)
+    if gloss_api is not None:
+        env["GLOSS_API"] = gloss_api
+    cmd = [sys.executable, "-m", "gloss_to_asl.library", "--from-pack",
+           "--web", str(out_dir / "web"), "-o", str(out_dir / "library.html")]
+    return subprocess.run(cmd, cwd=REPO, env=env, capture_output=True, text=True,
+                          encoding="utf-8", timeout=600)
+
+
+class WebBuildTests(unittest.TestCase):
+    """Builds the site once without GLOSS_API and once with it, into a temp folder."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory()
+        root = Path(cls._tmp.name)
+        cls.no_api_dir = root / "no_api"
+        cls.api_dir = root / "api"
+        cls.no_api = _run_build(cls.no_api_dir, None)
+        cls.api = _run_build(cls.api_dir, GLOSS_API_VALUE)
+        cls.index_html = (cls.no_api_dir / "web" / "index.html").read_text(encoding="utf-8") \
+            if cls.no_api.returncode == 0 else ""
+        cls.library_html = (cls.no_api_dir / "library.html").read_text(encoding="utf-8") \
+            if cls.no_api.returncode == 0 else ""
+        cls.api_index_html = (cls.api_dir / "web" / "index.html").read_text(encoding="utf-8") \
+            if cls.api.returncode == 0 else ""
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp.cleanup()
+
+    def setUp(self):
+        self.assertEqual(self.no_api.returncode, 0, self.no_api.stderr[-2000:])
+        self.assertEqual(self.api.returncode, 0, self.api.stderr[-2000:])
+
+    def test_build_succeeds_and_reports_sign_count(self):
+        self.assertIn("using the", self.no_api.stdout)
+        self.assertRegex(self.no_api.stdout, r"using the \d+ signs in signs\.json\.gz")
+
+    def test_expected_output_files_exist_and_are_not_empty(self):
+        web = self.no_api_dir / "web"
+        for name in ["index.html", "signs.bin", "body.bin", "og.png", "sitemap.xml", "404.html"]:
+            path = web / name
+            self.assertTrue(path.is_file(), name)
+            self.assertGreater(path.stat().st_size, 0, name)
+        self.assertTrue((self.no_api_dir / "library.html").is_file())
+
+    def test_templates_declare_the_placeholders_we_check(self):
+        # Guard against a vacuous "no placeholders left" test.
+        for tpl, names in EXPECTED_PLACEHOLDERS.items():
+            found = set(PLACEHOLDER.findall(tpl.read_text(encoding="utf-8")))
+            self.assertLessEqual(names, found, tpl.name)
+
+    def test_no_placeholders_left_in_any_built_page(self):
+        pages = {
+            "web/index.html": self.index_html,
+            "library.html": self.library_html,
+            "web/index.html (GLOSS_API set)": self.api_index_html,
+        }
+        for name, html in pages.items():
+            self.assertTrue(html, name)
+            self.assertEqual(PLACEHOLDER.findall(html), [], name)
+            self.assertFalse("<!--NAV-->" in html, name)
+
+    def test_caution_text_without_gloss_api(self):
+        self.assertTrue(_has(f"<dd>{CAUTION_NO_API}</dd>", self.index_html, "index"))
+        self.assertFalse("translator service" in self.index_html, "translator text leaked into no-API page")
+        self.assertTrue(_has('const GLOSS_API="";', self.index_html, "index"))
+
+    def test_caution_text_with_gloss_api(self):
+        self.assertTrue(_has(f"<dd>{CAUTION_API}</dd>", self.api_index_html, "api index"))
+        self.assertFalse(CAUTION_NO_API in self.api_index_html, "no-API caution leaked into API page")
+        # Trailing slash is stripped from the API base.
+        self.assertTrue(_has('const GLOSS_API="https://gloss.example.test/api";', self.api_index_html, "api index"))
+
+    def test_sign_count_matches_pack_and_both_pages(self):
+        with gzip.open(PACK, "rt", encoding="utf-8") as fh:
+            pack_signs = json.load(fh)["signs"]
+        expected = len(pack_signs)
+        self.assertGreater(expected, 0)
+        self.assertIn(f"using the {expected} signs", self.no_api.stdout)
+        for name, html in [("index", self.index_html), ("library", self.library_html)]:
+            self.assertEqual(len(_library_json(html)["signs"]), expected, name)
+
+    def test_every_sign_has_a_valid_clip_entry(self):
+        # Each sign is [offset, frame_count, hand_mask]; mask 1=left, 2=right, 3=both.
+        signs = _library_json(self.index_html)["signs"]
+        for gloss, entry in signs.items():
+            self.assertEqual(len(entry), 3, gloss)
+            offset, frames, mask = entry
+            self.assertGreaterEqual(offset, 0, gloss)
+            self.assertGreater(frames, 0, gloss)
+            self.assertIn(mask, (1, 2, 3), gloss)
+
+    def test_split_blob_url_hash_matches_file(self):
+        lib = _library_json(self.index_html)
+        self.assertFalse("blob" in lib, "raw blob should be split out of the page")
+        m = re.fullmatch(r"signs\.bin\?v=([0-9a-f]{8})", lib["url"])
+        self.assertIsNotNone(m, lib.get("url"))
+        raw = (self.no_api_dir / "web" / "signs.bin").read_bytes()
+        self.assertEqual(hashlib.sha1(raw).hexdigest()[:8], m.group(1))
+
+    def test_index_page_structure_without_a_browser(self):
+        parser = _IdCollector()
+        parser.feed(self.index_html)
+        self.assertEqual(parser.title, "Signify - Speech to ASL")
+        for needed in ["mic", "text", "say", "status", "speed", "eng", "words", "note", "view", "loader"]:
+            self.assertIn(needed, parser.ids)
+        self.assertGreaterEqual(parser.scripts_inline, 2)
+
+    def test_sitemap_and_404(self):
+        sitemap = (self.no_api_dir / "web" / "sitemap.xml").read_text(encoding="utf-8")
+        self.assertTrue(_has(f"<loc>{SITE_URL}</loc>", sitemap, "sitemap"))
+        page404 = (self.no_api_dir / "web" / "404.html").read_text(encoding="utf-8")
+        self.assertTrue(_has('href="/Sign-app/"', page404, "404"))
+
+
+class PageSmokeTests(unittest.TestCase):
+    """Runs the built page's inline scripts in node with a DOM stub, so no browser is needed."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls.dir = Path(cls._tmp.name)
+        res = _run_build(cls.dir, None)
+        cls.build_ok = res.returncode == 0
+        cls.build_err = res.stderr[-2000:]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp.cleanup()
+
+    @unittest.skipUnless(node_path(), "node is not on PATH")
+    def test_page_loads_and_escapes_user_text(self):
+        self.assertTrue(self.build_ok, self.build_err)
+        res = subprocess.run([node_path(), str(REPO / "tests" / "page_check.js"),
+                              str(self.dir / "web" / "index.html")],
+                             capture_output=True, text=True, encoding="utf-8", timeout=120)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        report = json.loads(res.stdout.strip().splitlines()[-1])
+        self.assertTrue(report["ok"], report)
+        self.assertGreater(report["scripts"], 0)
+        self.assertEqual(report["syntaxErrors"], [])
+        self.assertEqual(report["runErrors"], [])
+        self.assertTrue(report["engEscaped"], report["engHtml"])
+
+
+if __name__ == "__main__":
+    unittest.main()

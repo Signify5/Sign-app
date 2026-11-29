@@ -66,14 +66,27 @@ input:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 <script>
 const RIG=/*RIG*/,TL0=/*TIMELINE*/,LIB=/*LIBRARY*/,BODYRIG=/*BODY*/;
 (async()=>{
-const step=async(s,k)=>{document.getElementById('msg').textContent=s;document.dispatchEvent(new CustomEvent('loadstep',{detail:{text:s,k}}));
+let signsErr=null; // set when the sign pack fails; the error message then stays on screen
+const step=async(s,k)=>{if(!signsErr)document.getElementById('msg').textContent=s;document.dispatchEvent(new CustomEvent('loadstep',{detail:{text:s,k}}));
   await new Promise(r=>{requestAnimationFrame(()=>setTimeout(r));setTimeout(r,60);});};
 await step('Unpacking the signs',1);
 const TA={'<i2':Int16Array,'<u2':Uint16Array,'|u1':Uint8Array,'|i1':Int8Array};
-async function unpack(P){const gz=P.url?(await fetch(P.url)).body:new Blob([Uint8Array.from(atob(P.blob),c=>c.charCodeAt(0))]).stream();
+async function unpack(P,onBytes){let gz=P.url?(await fetch(P.url)).body:new Blob([Uint8Array.from(atob(P.blob),c=>c.charCodeAt(0))]).stream();
+  if(onBytes&&P.url&&P.size){let got=0;const rd=gz.getReader();
+    gz=new ReadableStream({async pull(c){const {done,value}=await rd.read();if(done){c.close();return;}got+=value.byteLength;onBytes(got/P.size);c.enqueue(value);}});}
   const bin=await new Response(gz.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
   P.layout.forEach(([n,t,o,len])=>{P[n]=new TA[t](bin,o,len);});return P;}
-const [HAND,,,BODY]=await Promise.all([unpack(RIG),TL0?unpack(TL0):0,LIB?unpack(LIB):0,BODYRIG?unpack(BODYRIG):null]);
+const [HAND,,BODY]=await Promise.all([unpack(RIG),TL0?unpack(TL0):0,BODYRIG?unpack(BODYRIG):null]);
+/* The sign pack is the big download. It starts once the figure's files are in, and the figure and typing
+   do not wait for it: a sentence typed before the pack arrives is queued and signed once it has. */
+let queued=null,signFrac=0;
+const $=id=>document.getElementById(id),note=$('note'),text=$('text');
+const signsNote=t=>{note.textContent=t;document.dispatchEvent(new CustomEvent('signsprogress',{detail:{text:t}}));};
+const signsMsg=()=>'Loading the signs ('+Math.round(signFrac*100)+'%).'+(queued!==null?' Your sentence will sign when they are ready.':'');
+function signsFailed(e){signsErr=e;console.error(e);document.getElementById('msg').textContent='Could not load the signs: '+e.message;signsNote('Could not load the signs: '+e.message);
+  document.dispatchEvent(new CustomEvent('playererror',{detail:e.message}));}
+const signsP=LIB?unpack(LIB,f=>{signFrac=f;signsNote(signsMsg());}).catch(signsFailed):null;
+if(LIB)$('say').onsubmit=e=>{e.preventDefault();queued=text.value;signsNote(signsMsg());};
 HAND.verts=Float32Array.from(HAND.verts,x=>x*1e-5);HAND.skinW=Float32Array.from(HAND.skinW,x=>x/255);
 {const F=[];for(let f=0;f<HAND.faces.length;f+=3){const a=HAND.faces[f],b=HAND.faces[f+1],c=HAND.faces[f+2];
   if(Math.min(HAND.verts[a*3+1],HAND.verts[b*3+1],HAND.verts[c*3+1])>-0.026)F.push(a,b,c);}HAND.faces=F;}
@@ -643,9 +656,13 @@ float vnoise(vec3 x){vec3 i=floor(x),f=fract(x);f=f*f*(3.0-2.0*f);
     const mk=(c,extra)=>new THREE.MeshToonMaterial(Object.assign({color:c,gradientMap:gradTex},extra||{}));
     const NECK=0.088;
     const tPlain=mk(0xe2b39d);
-    const tBody=mk(0xe2b39d);
-    tBody.onBeforeCompile=s=>{s.vertexShader='varying float vY;\n'+s.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\nvY=position.y;');
-      s.fragmentShader='varying float vY;\n'+s.fragmentShader.replace('#include <color_fragment>','#include <color_fragment>\nif(vY>'+NECK+')discard;');};
+    // Body skin under the shirt takes the shirt colour (bCover), and the skin fades out at the hem exactly as the realistic skin does.
+    const tBody=mk(0xe2b39d,{transparent:true});
+    tBody.onBeforeCompile=s=>{Object.assign(s.uniforms,{uCover:{value:new THREE.Color(0x3d4f66)}});
+      s.vertexShader='attribute float cover;varying float vCover;varying float vY;\n'+s.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\nvY=position.y;vCover=cover;');
+      s.fragmentShader='uniform vec3 uCover;varying float vCover;varying float vY;\n'+s.fragmentShader
+        .replace('#include <color_fragment>','#include <color_fragment>\nif(vY>'+NECK+')discard;\ndiffuseColor.rgb=mix(diffuseColor.rgb,uCover,smoothstep(0.85,1.0,vCover));')
+        .replace('#include <dithering_fragment>','gl_FragColor.a*=smoothstep(-0.45,-0.39,vY);\n#include <dithering_fragment>');};
     const tShirt=mk(0x3d4f66,{transparent:true});
     tShirt.onBeforeCompile=s=>{
       s.vertexShader='attribute float trim;varying float vTrim;varying float vYs;\n'+s.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\nvTrim=trim*0.04;vYs=position.y;');
@@ -967,8 +984,11 @@ function load(tl){TL=tl;nmmPlan(tl);FR=tl.frames;ST=tl.stride;PS=tl.ps||1e-4;
   words.textContent='';spans=TL.segments.map(([s,e,l])=>{const sp=document.createElement('span');sp.textContent=l.toUpperCase();words.appendChild(sp);return sp;});
   EDGE=fit();frame();t=0;hold=0;playing=true;playB.textContent='Pause';}
 if(TL0)load(TL0);
-if(LIB){
-  await step('Getting the signs ready',3);
+else if(LIB){ // until the signs arrive the figure stands in its rest pose (a one-frame timeline)
+  const SD=LIB.rest.length,F=new Float32Array(2*SD);F.set(LIB.rest,0);F.set(LIB.rest,SD);
+  load({n:1,stride:SD,fps:LIB.outFps,segments:[],frames:F,ps:1});
+}
+async function attachSigns(){
   const L=LIB,NBn=L.nBones,SD=3+4*NBn,OF=L.outFps,HD=L.head,BN=L.bones,BW=(NBn-1)*3,RH=L.hands.indexOf('Right');
   Object.values(L.signs).forEach(([off,n,mask])=>{const nh=(mask&1)+((mask>>1)&1);
     for(let s=0;s<nh;s++)for(let i=1;i<n;i++){const r=off+s*n+i;
@@ -1011,7 +1031,6 @@ if(LIB){
     r.items.forEach(x=>{if(x.spell){const T=spellTracks(x.spell);if(T)items.push({label:x.spell,tracks:T,meta:{mark:x.mark,sent:x.sent,excl:x.excl,spell:true,marks:T.marks}});else skipped.push(x.spell);return;}
       const T=signTracks(x.gloss),meta={mark:x.mark,sent:x.sent,excl:x.excl,neg:x.neg,yes:x.yes,rh:x.rh};items.push({label:x.gloss,tracks:T,meta});if(x.rep)items.push({label:x.gloss,tracks:shifted(T),meta});});
     return Object.assign(r,{items,skipped,order:items.map(x=>x.label).join(' ')});}
-  const $=id=>document.getElementById(id),note=$('note'),text=$('text');
   function say(s,nlp){const r=parse(s,nlp);
     note.textContent=[r.order?'ASL order: '+r.order:'',r.spelled.length?'Fingerspelled (no sign): '+r.spelled.join(', '):'',r.swapped.length?'Signed as: '+[...new Set(r.swapped)].join(', '):'',r.dropped.length?'Not signed in ASL: '+[...new Set(r.dropped)].join(', ').toLowerCase():'',r.added.length?'Added: '+[...new Set(r.added)].join(', '):'',
       r.skipped.length?'Skipped: '+r.skipped.join(', '):''].filter(Boolean).join('. ');
@@ -1028,9 +1047,11 @@ if(LIB){
   const count=$('count');count.textContent='('+VOC.length+')';
   $('find').oninput=e=>{const q=e.target.value.trim().toUpperCase();let k=0;items.forEach(([g,b])=>{const on=g.includes(q);b.hidden=!on;k+=on;});
     count.textContent=q?'('+k+' of '+VOC.length+')':'('+VOC.length+')';};
-  text.value=L.presets[0].toLowerCase();say(L.presets[0]);
+  signsNote('');
+  if(queued!==null){const s=queued;queued=null;window.signText(s);}
+  else{text.value=L.presets[0].toLowerCase();say(L.presets[0]);}
 }
-document.getElementById('msg').textContent='';
+if(!signsErr)document.getElementById('msg').textContent='';
 window.player={scene,camera,renderer,geo,hands,HAND,avatar:AV,setStyle:applyStyle,get tl(){return TL;},get t(){return t;},load,setCloseUp:v=>{closeUp=!!v;frame();},force:o=>{FORCE=o;},poseAt:(x,keep)=>{FREEZE=!keep;setFrame(x);if(AV)AV.pose(faceState(x));}};
 window.seek=x=>{t=x;playing=false;FREEZE=true;setFrame(t);if(AV){AV.pose(faceState(t));AV.U.uKey.value.copy(skinU.uKey.value);AV.U.uRim.value.copy(skinU.uRim.value);}renderer.render(scene,camera);};
 let last=performance.now();
@@ -1046,6 +1067,7 @@ let last=performance.now();
   renderer.render(scene,camera);requestAnimationFrame(tick);
 })(last);
 document.dispatchEvent(new Event('playerready'));
+if(signsP)signsP.then(d=>{if(d)return attachSigns();}).catch(signsFailed);
 addEventListener('resize',()=>{renderer.setSize(W(),H());camera.aspect=W()/H();camera.updateProjectionMatrix();frame();});
 })().catch(e=>{document.getElementById('msg').textContent='Could not start the player: '+e.message;console.error(e);
   document.dispatchEvent(new CustomEvent('playererror',{detail:e.message}));});
