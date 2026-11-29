@@ -12,7 +12,8 @@ mediapipe>=0.10
 opencv-python>=4.9
 scipy>=1.11
 
-requests>=2.31
+# requests and pytest floors are past known OSV advisories (see docs/dependency-audit.md).
+requests>=2.33.0
 pip-system-certs>=4.0
 
-pytest>=8.0
+pytest>=9.0.3

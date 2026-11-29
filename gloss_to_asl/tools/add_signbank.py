@@ -5,7 +5,6 @@ import csv
 import json
 import os
 import sys
-import urllib.request
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
@@ -13,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from gloss_to_asl.clips import CLIPS_DIR, INDEX_FILENAME
+from gloss_to_asl.netretry import fetch_bytes
 
 EXPANSION = ROOT / "datasets" / "expansion"
 VIDEOS = ROOT / "datasets" / "signbank_videos"
@@ -28,8 +28,7 @@ def _one(job: tuple) -> tuple:
     try:
         if not video.is_file() or video.stat().st_size == 0:
             video.parent.mkdir(parents=True, exist_ok=True)
-            req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-            data = urllib.request.urlopen(req, timeout=60).read()
+            data = fetch_bytes(url, user_agent=USER_AGENT, timeout=60)
             if not data:
                 raise RuntimeError("empty response")
             video.write_bytes(data)

@@ -38,6 +38,11 @@ jobs:
       - name: Run gloss.js tests
         run: node --test tests/gloss.test.js
 
+      # Builds the site and checks it in headless Google Chrome (preinstalled on ubuntu-latest).
+      # Uses only Node built-ins, so it adds no npm packages. A failure here blocks the deploy job.
+      - name: Run browser end-to-end tests
+        run: node tests/e2e/run.js
+
   deploy:
     # Blocks the deploy when a test fails. Pull requests run tests only.
     needs: test

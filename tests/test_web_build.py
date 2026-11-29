@@ -131,7 +131,7 @@ class WebBuildTests(unittest.TestCase):
 
     def test_expected_output_files_exist_and_are_not_empty(self):
         web = self.no_api_dir / "web"
-        for name in ["index.html", "signs.bin", "body.bin", "og.png", "sitemap.xml", "404.html"]:
+        for name in ["index.html", "signs.bin", "signs-core.bin", "body.bin", "og.png", "sitemap.xml", "404.html"]:
             path = web / name
             self.assertTrue(path.is_file(), name)
             self.assertGreater(path.stat().st_size, 0, name)
@@ -184,13 +184,61 @@ class WebBuildTests(unittest.TestCase):
             self.assertGreater(frames, 0, gloss)
             self.assertIn(mask, (1, 2, 3), gloss)
 
-    def test_split_blob_url_hash_matches_file(self):
+    def test_sign_parts_hash_and_size_match_files(self):
         lib = _library_json(self.index_html)
         self.assertFalse("blob" in lib, "raw blob should be split out of the page")
-        m = re.fullmatch(r"signs\.bin\?v=([0-9a-f]{8})", lib["url"])
-        self.assertIsNotNone(m, lib.get("url"))
-        raw = (self.no_api_dir / "web" / "signs.bin").read_bytes()
-        self.assertEqual(hashlib.sha1(raw).hexdigest()[:8], m.group(1))
+        self.assertFalse("layout" in lib, "sign layout belongs to each part")
+        parts = lib["parts"]
+        self.assertEqual([p["url"].split("?")[0] for p in parts], ["signs-core.bin", "signs.bin"])
+        for part in parts:
+            m = re.fullmatch(r"(signs(?:-core)?\.bin)\?v=([0-9a-f]{8})", part["url"])
+            self.assertIsNotNone(m, part["url"])
+            raw = (self.no_api_dir / "web" / m.group(1)).read_bytes()
+            self.assertEqual(hashlib.sha1(raw).hexdigest()[:8], m.group(2), m.group(1))
+            self.assertEqual(len(raw), part["size"], m.group(1))
+        self.assertGreater(parts[0]["rows"], 0)
+        self.assertEqual(parts[0]["rows"] + parts[1]["rows"], sum(n * bin(mask).count("1")
+                                                                    for _, n, mask in lib["signs"].values()))
+
+    def test_cdn_scripts_have_integrity_hashes(self):
+        # Hashes of the exact files at these jsDelivr URLs (computed by downloading each file and hashing it).
+        expected = {
+            "https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js":
+                "sha384-vV17nr/rMaJqmeZkFUzXLpHdQ+ME5QHKdydaqqN+3Ga39RJlNrTatJxHwGV4ml2C",
+            "https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/environments/RoomEnvironment.js":
+                "sha384-NG9Vjao8FDKsRPhzsQGvMRSCrkgzJlysZlYZ69P52mH1tEpkurCHq0M8jbSP7/gl",
+        }
+        found = {}
+        for tag in re.findall(r"<script [^>]*src=\"https://cdn\.jsdelivr\.net/[^>]*>", self.index_html):
+            src = re.search(r'src="([^"]+)"', tag).group(1)
+            self.assertIn('crossorigin="anonymous"', tag, src)
+            found[src] = re.search(r'integrity="([^"]+)"', tag).group(1)
+        self.assertEqual(found, expected)
+
+    def test_mic_consent_line_is_next_to_the_mic_and_links_privacy(self):
+        mic = self.index_html.index('id="mic"')
+        note = self.index_html.index('class="mic-note"')
+        self.assertGreater(note, mic)
+        self.assertLess(note - mic, 600, "consent line should sit right under the mic button")
+        line = self.index_html[note:self.index_html.index("</p>", note)]
+        self.assertIn("Speech is handled by your browser", line)
+        self.assertIn("may send audio to its vendor", line)
+        self.assertIn('href="privacy.html"', line)
+        self.assertNotIn(" hidden", line)
+
+    def test_privacy_page_names_storage_and_third_parties(self):
+        privacy = (self.no_api_dir / "web" / "privacy.html").read_text(encoding="utf-8")
+        for needle in ["signify.speed", "signify-style", "fonts.googleapis.com", "fonts.gstatic.com",
+                       "cdn.jsdelivr.net", "Contacted when the page opens", "How long data is kept",
+                       "29 November 2026"]:
+            self.assertIn(needle, privacy)
+        self.assertNotIn("translator service at", privacy, "translator text leaked into no-API privacy page")
+
+    def test_signs_failure_has_its_own_error_event(self):
+        # Only a failure of the hands may show "The hands could not load": the sign handler must not reuse it.
+        self.assertIn("'signserror'", self.index_html)
+        self.assertIn("The signs could not load", self.index_html)
+        self.assertEqual(self.index_html.count("CustomEvent('playererror'"), 1)
 
     def test_index_page_structure_without_a_browser(self):
         parser = _IdCollector()
