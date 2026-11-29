@@ -120,6 +120,7 @@ const signsMsg=()=>'Loading the signs ('+Math.round(signFrac*100)+'%).'+((queued
 const SIGNS_FAILED='The signs could not load. Check your internet connection, then reload.';
 const SIGNS_PART_FAILED='Some signs could not load, so sentences that need them cannot be signed. Reload the page to try again.';
 const SIGNS_MISSING='This sentence needs a sign that could not load, so it cannot be signed. Reload the page to try again.';
+const SIGNS_PANEL_FAILED='The sign panel could not start. Reload the page to try again.';
 /* fatal: the core signs failed, so nothing can be signed. Otherwise only sentences that need the missing part fail. */
 function signsFailed(e,fatal){signsErr=e;console.error(e);
   dropDeferred();
@@ -140,15 +141,24 @@ function attachPart(P){
     for(let s=0;s<popcount(mask);s++)for(let i=1;i<n;i++){const r=off+s*n+i;
       for(let c=0;c<7;c++)HDall[r*7+c]+=HDall[(r-1)*7+c];for(let c=0;c<BWN;c++)BNall[r*BWN+c]+=BNall[(r-1)*BWN+c];}});
   loadedRows=hi;}
+/* The sign panel (setupSignUi) uses the player's state, so it is built only once the player is fully built, which
+   is marked at the end of this script. Whichever comes first, the core signs or the player, the panel waits for the
+   other. The download does not wait: the second part starts as soon as the core part is in. */
+let markPlayerReady;const playerReady=new Promise(r=>{markPlayerReady=r;});
+/* A programming error while building the panel is logged and shown as a panel error. It is not a download failure. */
+function startSignUi(){
+  try{setupSignUi();}
+  catch(e){console.error(e);signsNote(SIGNS_PANEL_FAILED);}
+}
 async function loadSigns(){
   const total=PARTS.reduce((a,P)=>a+(P.size||0),0);let done=0;
   for(let i=0;i<PARTS.length;i++){const P=PARTS[i];
     try{await unpack(P,f=>{signFrac=(done+f*(P.size||0))/(total||1);signsNote(signsMsg());});}
     catch(e){signsFailed(e,i===0);return;}
     done+=P.size||0;attachPart(P);
-    if(i===0)setupSignUi();
+    if(i===0)playerReady.then(startSignUi);
   }
-  signFrac=1;if(!deferred)signsNote('');
+  signFrac=1;if(!deferred&&queued===null)signsNote('');
   if(deferred){const d=deferred;deferred=null;window.signText(d.s,d.nlp);}
 }
 const signsP=LIB?loadSigns().catch(e=>signsFailed(e,loadedRows===0)):null;
@@ -1116,7 +1126,7 @@ function setupSignUi(){
   const count=$('count');count.textContent='('+VOC.length+')';
   $('find').oninput=e=>{const q=e.target.value.trim().toUpperCase();let k=0;items.forEach(([g,b])=>{const on=g.includes(q);b.hidden=!on;k+=on;});
     count.textContent=q?'('+k+' of '+VOC.length+')':'('+VOC.length+')';};
-  signsNote('');
+  if(!signsErr)signsNote(''); /* keeps a part-failed message that was shown before the panel was built */
   if(queued!==null){const s=queued;queued=null;window.signText(s);}
   else{text.value=L.presets[0].toLowerCase();say(L.presets[0]);}
 }
@@ -1135,6 +1145,7 @@ let last=performance.now();
   if(AV){AV.pose(faceState(t));AV.U.uKey.value.copy(skinU.uKey.value);AV.U.uRim.value.copy(skinU.uRim.value);}
   renderer.render(scene,camera);requestAnimationFrame(tick);
 })(last);
+markPlayerReady();
 document.dispatchEvent(new Event('playerready'));
 addEventListener('resize',()=>{renderer.setSize(W(),H());camera.aspect=W()/H();camera.updateProjectionMatrix();frame();});
 })().catch(e=>{document.getElementById('msg').textContent='The 3D signer could not start. Check your internet connection, then reload.';console.error(e);

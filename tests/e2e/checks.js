@@ -20,6 +20,14 @@ document.addEventListener('signed', e => { const d = e.detail || {}, r = d.resul
   window.__e2e.details.push({ text: d.text, signs: (r.items || []).length, spelled: r.spelled || [] }); });
 document.addEventListener('signserror', e => { window.__e2e.signsError = { fatal: !!(e.detail && e.detail.fatal), message: e.detail && e.detail.message }; });`;
 
+// Runs before any page script. A background tab runs requestAnimationFrame rarely and delays short timers, so the
+// player's start-up steps (which wait on both) take much longer than the sign download. This makes them take 1 s.
+const SLOW_TIMERS = `(() => {
+  const realTimeout = window.setTimeout.bind(window);
+  window.setTimeout = (fn, ms, ...args) => realTimeout(fn, (Number(ms) || 0) < 100 ? 1000 : ms, ...args);
+  window.requestAnimationFrame = cb => realTimeout(() => cb(performance.now()), 1000);
+})();`;
+
 const READY_TIMEOUT = 120000;
 
 // One entry per sign shown in the ASL line, joined with spaces so the text reads as words.
@@ -261,6 +269,44 @@ async function runSuite(opts) {
     await shot('blocked-rest', page);
     await page.close();
     return `core sentence signed; "${later}" not signed or fingerspelled; user told: ${JSON.stringify(told)}`;
+  });
+
+  // Slow timers, as in a background tab. The core signs can then arrive before the player is built, and the page
+  // must still set up its sign panel: ready, no console errors, the second sign file requested, and a word whose
+  // sign is in that file signs.
+  await record('slow background timers: sign pack arriving before the player still signs a later sign', async () => {
+    const word = 'abdomen';
+    const page = await newPage(cdp, { viewport, touch });
+    await page.send('Page.addScriptToEvaluateOnNewDocument', { source: INIT_BLOCKED });
+    await page.send('Page.addScriptToEvaluateOnNewDocument', { source: SLOW_TIMERS });
+    await page.navigate(baseUrl);
+    await page.waitFor("document.getElementById('app').dataset.state === 'ready'",
+      { timeout: READY_TIMEOUT, label: 'data-state to become ready' });
+    await page.waitFor("window.__e2e.signed >= 1 || window.__e2e.signsError !== null",
+      { timeout: 60000, label: 'the first sentence to be signed, or a sign-file error' });
+    if (page.errors.length) throw new Error(`console errors: ${page.errors.join(' | ')}`);
+    const info = await page.evaluate('window.__e2e.signsError');
+    if (info) throw new Error(`the page reported a sign-file error: ${JSON.stringify(info)}`);
+    const requested = await page.evaluate(
+      `performance.getEntriesByType('resource').some(e => e.name.includes(${JSON.stringify(packFiles.rest)}))`);
+    if (!requested) throw new Error(`${packFiles.rest} was never requested`);
+    const needsRest = await page.evaluate(`(() => {
+      const r = toGloss(${JSON.stringify(word)}, LIB, null);
+      return r.items.length === 1 && !r.items[0].spell && LIB.signs[r.items[0].gloss][0] >= LIB.parts[0].rows;
+    })()`);
+    if (!needsRest) throw new Error(`"${word}" has no sign in the second sign file, so this check does not test it`);
+
+    const count = await page.evaluate('window.__e2e.signed');
+    await page.typeInto('#text', word);
+    await page.pressEnter();
+    await page.waitFor(`window.__e2e.signed > ${count}`, { timeout: 60000, label: `"${word}" to be signed` });
+    const last = await page.evaluate('window.__e2e.details[window.__e2e.details.length - 1]');
+    if (last.text !== word) throw new Error(`signed text was ${JSON.stringify(last.text)}`);
+    if (last.signs < 1 || last.spelled.length) throw new Error(`"${word}" was not signed plainly: ${JSON.stringify(last)}`);
+    if (page.errors.length) throw new Error(`console errors: ${page.errors.join(' | ')}`);
+    await shot('slow-timers', page);
+    await page.close();
+    return `ready; no console errors; ${packFiles.rest} requested; "${word}" signed with ${last.signs} sign(s)`;
   });
 
   if (app) await app.close();
