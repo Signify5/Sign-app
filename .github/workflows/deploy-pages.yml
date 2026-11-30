@@ -1,63 +1,130 @@
 name: Deploy GitHub Pages
 
+# Publishes production, built from main, at the site root. When the staging branch has a passing build, the
+# staging copy is published under /staging/ as well. staging.yml starts this workflow on main, because the
+# github-pages environment only accepts deploys from main. See docs/staging.md.
+
 on:
   push:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      staging_sha:
+        description: "Commit of the staging branch to publish under /staging/ (set by staging.yml; empty = the staging branch's latest commit)"
+        required: false
+        default: ""
+        type: string
 
+# Read-only by default. Only the deploy job gets pages and id-token write (see its permissions below), so the tests and
+# the staging build never hold them.
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 jobs:
   test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
+    uses: ./.github/workflows/tests.yml
+    permissions:
+      contents: read
 
-      - uses: actions/setup-python@v5
+  # Builds the staging copy in its own job with read-only permissions. Code from the staging branch runs here,
+  # never in the deploy job, which holds the Pages and OIDC permissions. A failure here does not stop the deploy:
+  # the staging pages are then left out of this deploy.
+  build-staging:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the staging commit
+        id: checkout
+        continue-on-error: true
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.staging_sha || 'staging' }}
+          path: staging-src
+          # Full history, so a manual staging_sha can be checked against the staging branch below.
+          fetch-depth: 0
+          persist-credentials: false
+
+      # A manual run can name any commit. Only a commit that is on the staging branch may be published under /staging/.
+      # If it is not, this job fails and the deploy goes out without the staging copy.
+      - name: Check that the staging commit is on the staging branch
+        if: ${{ success() && steps.checkout.outcome == 'success' }}
+        working-directory: staging-src
+        env:
+          STAGING_SHA: ${{ inputs.staging_sha || '' }}
+        run: |
+          set -e
+          if [ -z "$STAGING_SHA" ]; then
+            echo "No commit was named: the staging branch's latest commit is used."
+            exit 0
+          fi
+          git merge-base --is-ancestor "$STAGING_SHA" origin/staging
+          echo "$STAGING_SHA is on the staging branch."
+
+      - name: Set up Python
+        if: ${{ success() && steps.checkout.outcome == 'success' }}
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.11"
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-
-      # Only numpy and scipy, the same packages the site build needs. Tests that need
-      # spaCy, sounddevice, vosk or torch skip themselves.
-      - name: Install test dependencies
+      - name: Install page build dependencies
+        if: ${{ success() && steps.checkout.outcome == 'success' }}
         run: |
           python -m pip install --upgrade pip
           pip install numpy scipy
 
-      - name: Run Python tests
-        run: python -m unittest discover -s tests -v
+      - name: Build the staging pages
+        if: ${{ success() && steps.checkout.outcome == 'success' }}
+        working-directory: staging-src
+        run: python -m gloss_to_asl.library --from-pack --staging --web "$RUNNER_TEMP/staging-out/staging" -o "$RUNNER_TEMP/staging-out/library.html"
 
-      - name: Run gloss.js tests
-        run: node --test tests/gloss.test.js
+      - name: Check the staging pages
+        if: ${{ success() && steps.checkout.outcome == 'success' }}
+        run: |
+          set -e
+          out="$RUNNER_TEMP/staging-out/staging"
+          test -f "$out/index.html"
+          test -f "$out/signs.bin"
+          test -f "$out/body.bin"
+          grep -q 'name="robots" content="noindex, nofollow"' "$out/index.html"
+          grep -q 'id="stagingLabel"' "$out/index.html"
+          test ! -e "$out/sitemap.xml"
+          # Symlinks and other special files are refused here, and again in deploy, before anything is published.
+          test -z "$(find "$out" -mindepth 1 ! -type f ! -type d -print -quit)"
 
-      # Builds the site and checks it in headless Google Chrome (preinstalled on ubuntu-latest).
-      # Uses only Node built-ins, so it adds no npm packages. A failure here blocks the deploy job.
-      - name: Run browser end-to-end tests
-        run: node tests/e2e/run.js
+      - name: Upload the staging pages
+        if: ${{ success() && steps.checkout.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: staging-pages
+          path: ${{ runner.temp }}/staging-out/staging
+          if-no-files-found: error
 
   deploy:
-    # Blocks the deploy when a test fails. Pull requests run tests only.
-    needs: test
-    if: github.event_name != 'pull_request'
+    # Needs the tests to pass. build-staging may fail or be skipped; then the deploy goes out without /staging/.
+    needs: [test, build-staging]
+    if: ${{ !cancelled() && needs.test.result == 'success' && github.event_name != 'pull_request' }}
     runs-on: ubuntu-latest
+    # The only job with write permissions. It runs main's code only; the staging artifact is data it copies in.
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    # Deploys are queued, never cancelled: a cancelled deploy could leave production on an older build.
     concurrency:
       group: pages
-      cancel-in-progress: true
+      cancel-in-progress: false
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.11"
 
@@ -66,22 +133,48 @@ jobs:
           python -m pip install --upgrade pip
           pip install numpy scipy
 
+      # Only production gets the collector address (a repository variable). Empty means no reports and no client.
       - name: Build web pages
+        env:
+          TELEMETRY_URL: ${{ vars.TELEMETRY_URL }}
         run: python -m gloss_to_asl.library --from-pack --web web
 
       - name: Add .nojekyll
         run: touch web/.nojekyll
 
+      - name: Add the staging pages
+        id: staging
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: staging-pages
+          path: web/staging
+
+      # The staging artifact comes from code on the staging branch. Refuse links and anything outside plain files and
+      # folders, so nothing in it can point the published site at a file elsewhere on the runner.
+      - name: Leave out a partial or unsafe staging copy
+        if: always()
+        env:
+          STAGING_OUTCOME: ${{ steps.staging.outcome }}
+        run: |
+          set -e
+          if [ "$STAGING_OUTCOME" != "success" ]; then
+            rm -rf web/staging
+          elif [ -n "$(find web/staging -mindepth 1 ! -type f ! -type d -print -quit)" ]; then
+            echo "staging artifact contains a non-file entry; leaving staging out"
+            rm -rf web/staging
+          fi
+
       - name: Setup Pages
-        uses: actions/configure-pages@v5
+        uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5.0.0
         with:
           enablement: true
 
       - name: Upload artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
         with:
           path: web
 
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5

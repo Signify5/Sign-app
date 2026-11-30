@@ -1,0 +1,26 @@
+# Cloudflare Worker for the Signify collector. Free plan. Setup steps: docs/monitoring-service.md.
+# No secrets in this file. The dashboard token is set with: npx wrangler secret put DASHBOARD_TOKEN
+# The database id below is a placeholder: create the D1 database and paste its id here.
+
+name = "signify-telemetry"
+main = "src/worker.mjs"
+compatibility_date = "2026-11-01"
+workers_dev = true
+
+[vars]
+# The only origin whose reports are accepted (the site's origin, without the path).
+ALLOWED_ORIGIN = "https://signify5.github.io"
+# Global limit on report batches per minute, for all visitors together.
+RATE_PER_MINUTE = "600"
+# Most event rows stored per UTC day, for all visitors together. Past it, reports get HTTP 429 until the next day.
+# Keeps the day's D1 writes well under the free plan's daily write limit (check the current number in Cloudflare's docs).
+DAILY_ROW_CAP = "20000"
+
+[triggers]
+# Daily at 03:17 UTC: deletes events older than 30 days.
+crons = ["17 3 * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "signify-telemetry"
+database_id = "REPLACE-WITH-YOUR-D1-DATABASE-ID"

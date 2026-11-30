@@ -114,7 +114,12 @@ const $=id=>document.getElementById(id),note=$('note'),text=$('text');
 const PARTS=LIB?(LIB.parts||[LIB]):[],SIGN_ROWS=PARTS.reduce((a,P)=>a+P.rows,0),BWN=LIB?(LIB.nBones-1)*3:0;
 const HDall=LIB?new Int16Array(SIGN_ROWS*7):null,BNall=LIB?new Int8Array(SIGN_ROWS*BWN):null;
 const popcount=m=>(m&1)+((m>>1)&1);
-const signsNote=t=>{note.textContent=t;document.dispatchEvent(new CustomEvent('signsprogress',{detail:{text:t}}));};
+/* The note shows two things side by side: the sign-loading status, and the analysis of the last sentence that was
+   signed (ASL order, spelled words, and so on). Each has its own variable, so when the signs arrive the status
+   goes away but the sentence's note stays. */
+let signStatus='',sentenceNote='';
+const showNote=()=>{note.textContent=[signStatus,sentenceNote].filter(Boolean).join(' ');};
+const signsNote=t=>{signStatus=t;showNote();document.dispatchEvent(new CustomEvent('signsprogress',{detail:{text:t}}));};
 const signsMsg=()=>'Loading the signs ('+Math.round(signFrac*100)+'%).'+((queued!==null||deferred)?' Your sentence will sign when they are ready.':'');
 /* Wording shown to users. The browser's own error text (for example "Failed to fetch") goes to the console only. */
 const SIGNS_FAILED='The signs could not load. Check your internet connection, then reload.';
@@ -124,7 +129,7 @@ const SIGNS_PANEL_FAILED='The sign panel could not start. Reload the page to try
 /* fatal: the core signs failed, so nothing can be signed. Otherwise only sentences that need the missing part fail. */
 function signsFailed(e,fatal){signsErr=e;console.error(e);
   dropDeferred();
-  if(fatal){document.getElementById('msg').textContent=SIGNS_FAILED;note.textContent=SIGNS_FAILED;}
+  if(fatal){document.getElementById('msg').textContent=SIGNS_FAILED;signStatus=SIGNS_FAILED;showNote();}
   else signsNote(SIGNS_PART_FAILED);
   document.dispatchEvent(new CustomEvent('signserror',{detail:{message:e.message,fatal}}));}
 /* A sentence that is not signed still reports 'signed' (with no signs), so the site does not wait for it forever.
@@ -152,14 +157,18 @@ function startSignUi(){
 }
 async function loadSigns(){
   const total=PARTS.reduce((a,P)=>a+(P.size||0),0);let done=0;
-  for(let i=0;i<PARTS.length;i++){const P=PARTS[i];
+  for(let i=0;i<PARTS.length;i++){const P=PARTS[i],t0=performance.now();
     try{await unpack(P,f=>{signFrac=(done+f*(P.size||0))/(total||1);signsNote(signsMsg());});}
     catch(e){signsFailed(e,i===0);return;}
     done+=P.size||0;attachPart(P);
+    document.dispatchEvent(new CustomEvent('signpart',{detail:{part:i,ms:performance.now()-t0}}));
     if(i===0)playerReady.then(startSignUi);
   }
-  signFrac=1;if(!deferred&&queued===null)signsNote('');
-  if(deferred){const d=deferred;deferred=null;window.signText(d.s,d.nlp);}
+  /* All parts are in. The loading status goes now, also when a waiting sentence is about to be signed (its own note
+     replaces the status when it is shown). */
+  signFrac=1;
+  if(deferred){const d=deferred;deferred=null;signsNote('');window.signText(d.s,d.nlp);}
+  else if(queued===null)signsNote('');
 }
 const signsP=LIB?loadSigns().catch(e=>signsFailed(e,loadedRows===0)):null;
 if(LIB)$('say').onsubmit=e=>{e.preventDefault();queued=text.value;signsNote(signsMsg());};
@@ -1107,13 +1116,16 @@ function setupSignUi(){
   function say(s,nlp){const g=toGloss(s,L,nlp);
     if(g.items.some(x=>x.gloss&&!loaded(x.gloss))){dropDeferred();
       /* A part failed to load, so this sign will not arrive: say so now instead of waiting. */
+      /* The note of the previous sentence goes too: it describes a different sentence. */
+      sentenceNote='';
       if(signsErr){signsNote(SIGNS_MISSING);reportUnsigned(s,nlp);return;}
       deferred={s,nlp:nlp===undefined?null:nlp};signsNote(signsMsg());return;}
     dropDeferred();
     const r=parse(g);
-    note.textContent=[r.order?'ASL order: '+r.order:'',r.spelled.length?'Fingerspelled (no sign): '+r.spelled.join(', '):'',r.swapped.length?'Signed as: '+[...new Set(r.swapped)].join(', '):'',r.dropped.length?'Not signed in ASL: '+[...new Set(r.dropped)].join(', ').toLowerCase():'',r.added.length?'Added: '+[...new Set(r.added)].join(', '):'',
+    sentenceNote=[r.order?'ASL order: '+r.order:'',r.spelled.length?'Fingerspelled (no sign): '+r.spelled.join(', '):'',r.swapped.length?'Signed as: '+[...new Set(r.swapped)].join(', '):'',r.dropped.length?'Not signed in ASL: '+[...new Set(r.dropped)].join(', ').toLowerCase():'',r.added.length?'Added: '+[...new Set(r.added)].join(', '):'',
       r.skipped.length?'Skipped: '+r.skipped.join(', '):''].filter(Boolean).join('. ');
-    if(r.items.length)load(compose(r.items));else if(!r.skipped.length)note.textContent='Type a word or sentence.';
+    showNote();
+    if(r.items.length)load(compose(r.items));else if(!r.skipped.length){sentenceNote='Type a word or sentence.';showNote();}
     document.dispatchEvent(new CustomEvent('signed',{detail:{text:s,nlp,result:r}}));}
   $('lib').hidden=false;$('abcCredit').hidden=false;
   const withNlp=s=>window.fetchNlp?window.fetchNlp(s).catch(()=>null):Promise.resolve(null);
@@ -1121,7 +1133,7 @@ function setupSignUi(){
   window.signText=(s,nlp)=>{text.value=s;if(nlp===undefined)withNlp(s).then(n=>say(s,n));else say(s,nlp);};
   const btn=(parent,label,fn)=>{const b=document.createElement('button');b.type='button';b.textContent=label;b.onclick=fn;parent.appendChild(b);return b;};
   L.presets.forEach(p=>btn($('presets'),p.charAt(0)+p.slice(1).toLowerCase(),()=>{text.value=p.toLowerCase();say(p);}));
-  Object.keys(L.letters).forEach(c=>btn($('abc'),c,()=>{note.textContent='';load(compose([{label:c,tracks:spellTracks(c,1.0)}]));}));
+  Object.keys(L.letters).forEach(c=>btn($('abc'),c,()=>{sentenceNote='';showNote();load(compose([{label:c,tracks:spellTracks(c,1.0)}]));}));
   const list=$('list'),items=VOC.slice().sort().map(g=>[g,btn(list,g.charAt(0)+g.slice(1).toLowerCase(),()=>{text.value=g.toLowerCase();say(g);})]);
   const count=$('count');count.textContent='('+VOC.length+')';
   $('find').oninput=e=>{const q=e.target.value.trim().toUpperCase();let k=0;items.forEach(([g,b])=>{const on=g.includes(q);b.hidden=!on;k+=on;});

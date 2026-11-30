@@ -25,6 +25,19 @@ python .github/scripts/site_check.py
 
 It needs only Python 3.11 or newer. Exit code 0 means every check passed; 1 means at least one failed, and the output says which.
 
+## Usage and error reports (optional)
+
+The site can send its own usage and error reports to a collector the owner runs (a Cloudflare Worker with a D1 database, in `monitoring/`). This is off unless the repository variable `TELEMETRY_URL` is set. When it is set:
+
+- The production build includes a small reports client. Reports are sent only after the visitor passes the age check, and nothing is sent when Do Not Track or Global Privacy Control is on. Staging never sends reports.
+- The privacy page says what is sent, where, and for how long (30 days).
+- `.github/workflows/monitoring-alert.yml` reads the collector's last 24 hours every hour (at minute 23). It fails when there are more than 25 errors, or a p99 timing above 15 seconds. Both limits can be changed with the repository variables `MAX_ERRORS_24H` and `MAX_P99_MS`. When `TELEMETRY_URL` is not set, the run succeeds and checks nothing.
+- The failed run is the alert: GitHub notifies the account that owns the schedule, as for the health check above.
+
+The collector's dashboard is at `/dashboard` on the Worker and needs a secret token. Setup, token handling and turning it off are in `docs/monitoring-service.md`.
+
+The collector runs on a Cloudflare free plan, and this repository's tests use a local SQLite stand-in for D1. Nothing in the repository has been deployed to a real Cloudflare account.
+
 ## When it runs
 
 - Every 30 minutes, at minute 7 and minute 37 past the hour (UTC). GitHub may start scheduled runs late when its load is high.

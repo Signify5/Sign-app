@@ -37,6 +37,7 @@ class SignifySession:
         silence_finalize_s: float = SILENCE_FINALIZE_S,
         recordings_dir: Union[Path, str] = "recordings",
         audio_factory: Optional[Callable[[], object]] = None,
+        record_audio: bool = False,
     ) -> None:
         self._engine = engine
         self._model_size = model_size
@@ -47,6 +48,9 @@ class SignifySession:
         self._silence_finalize_s = silence_finalize_s
         self._recordings_dir = Path(recordings_dir)
         self._audio_factory = audio_factory
+        # Off by default: the microphone audio is saved to a WAV file only when the caller asks for it.
+        self._record_audio = record_audio
+        self._stem = "session"
 
         self._partial_cbs: List[Callable[[PartialResult], None]] = []
         self._final_cbs: List[Callable[[FinalResult], None]] = []
@@ -111,6 +115,12 @@ class SignifySession:
     def finalize(self) -> None:
         self._finalize_current_segment()
 
+    @property
+    def is_recording(self) -> bool:
+        """True while microphone audio is being written to a WAV file (not when paused or stopped)."""
+        return (self._running.is_set() and not self._paused.is_set()
+                and self.wav_path is not None and self._record_audio)
+
     def start(self) -> None:
         if self._running.is_set():
             raise RuntimeError("session already running")
@@ -118,7 +128,8 @@ class SignifySession:
             return
 
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        wav_path = self._recordings_dir / f"session_{timestamp}.wav"
+        self._stem = f"session_{timestamp}"
+        wav_path = self._recordings_dir / f"{self._stem}.wav" if self._record_audio else None
         self._audio = self._audio_factory() if self._audio_factory else AudioCapture(
             sample_rate=self._sample_rate
         )
@@ -178,8 +189,10 @@ class SignifySession:
     def export(self, export_dir: Union[Path, str]) -> Dict[str, Path]:
         export_dir = Path(export_dir)
         export_dir.mkdir(parents=True, exist_ok=True)
-        stem = self.wav_path.stem if self.wav_path else "session"
+        # The name comes from the session start time, so it is the same with or without a WAV copy.
+        stem = self._stem
 
+        # Copy the WAV only if one was recorded. Without one, the export is just the text.
         if self.wav_path and Path(self.wav_path).exists():
             wav_dest = export_dir / f"{stem}.wav"
             shutil.copyfile(self.wav_path, wav_dest)

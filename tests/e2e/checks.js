@@ -10,6 +10,8 @@ const CURLY = 'I don\u2019t want'; // U+2019, written as an escape so this file 
 
 // Runs before any page script. It counts 'signed' events, the event the page fires once a sentence is signed.
 const INIT = `window.__e2e = { signed: 0, last: null };
+window.__csp = [];
+document.addEventListener('securitypolicyviolation', e => window.__csp.push(e.violatedDirective + ' ' + e.blockedURI));
 document.addEventListener('signed', e => { window.__e2e.signed += 1; window.__e2e.last = e.detail && e.detail.text; });`;
 
 // Same counters for the blocked-file pages, plus what the page reports when a sign file fails and what each
@@ -34,6 +36,30 @@ const READY_TIMEOUT = 120000;
 const wordsOf = page => page.evaluate(
   "[...document.getElementById('words').children].map(s => s.textContent.trim()).filter(Boolean).join(' ')");
 
+// Waits for the age check, then answers it the way a visitor does: types the age and presses Enter.
+const passAgeGate = async (page, age = '20') => {
+  await page.waitFor("!document.getElementById('gate').hidden && !document.getElementById('ageForm').hidden",
+    { label: 'the age check to be shown' });
+  await page.typeInto('#age', age);
+  await page.pressEnter();
+  await page.waitFor("document.getElementById('gate').hidden", { label: 'the age check to close after a pass' });
+};
+
+// 'locked' when the mic, the text field and the sign button are disabled and the app is inert; otherwise what was found.
+const LOCK_STATE = `(() => {
+  const t = document.getElementById('text').disabled, m = document.getElementById('mic').disabled,
+    s = document.getElementById('say').querySelector('button').disabled, i = document.getElementById('app').inert;
+  return t && m && s && i ? 'locked' : JSON.stringify({ textDisabled: t, micDisabled: m, signDisabled: s, appInert: i });
+})()`;
+
+// Only these keys may be in local storage: the two settings, and the age-check result (a pass or block flag).
+const ALLOWED_KEYS = ['signify.access', 'signify.speed', 'signify-style'];
+const STORAGE_CHECK = `(() => {
+  const keys = Object.keys(localStorage), values = keys.map(k => localStorage.getItem(k));
+  return { keys, badKeys: keys.filter(k => !${JSON.stringify(ALLOWED_KEYS)}.includes(k)),
+    ageLike: values.some(v => /^\\d{1,3}$/.test(v)) };
+})()`;
+
 // Runs the full check list. Returns [{ name, ok, ms, detail }].
 // opts: cdp (browser client), baseUrl, packFiles ({ core, rest } sign file names), viewport, touch, shot(name, page) (optional).
 async function runSuite(opts) {
@@ -42,14 +68,32 @@ async function runSuite(opts) {
     if (opts.shot) await opts.shot(name, page);
   };
   const results = [];
+  // Every page the run opens is tracked. A check closes the pages it opened when it ends (pass or fail), so a
+  // page never keeps rendering into the checks that come after it.
+  const live = new Set();
+  const open = async o => {
+    const p = await newPage(cdp, o);
+    live.add(p);
+    return p;
+  };
   const record = async (name, fn) => {
     const start = Date.now();
+    const before = new Set(live);
+    let result;
     try {
       const detail = await fn();
-      results.push({ name, ok: true, ms: Date.now() - start, detail: detail || '' });
+      result = { name, ok: true, ms: Date.now() - start, detail: detail || '' };
     } catch (err) {
-      results.push({ name, ok: false, ms: Date.now() - start, detail: err.message });
+      result = { name, ok: false, ms: Date.now() - start, detail: err.message };
     }
+    for (const p of [...live]) {
+      if (!before.has(p) && p !== app) {
+        await p.close();
+        live.delete(p);
+      }
+    }
+    results.push(result);
+    if (opts.onResult) opts.onResult(result);
   };
 
   let app = null;
@@ -57,16 +101,19 @@ async function runSuite(opts) {
   const wordsText = () => wordsOf(app);
 
   await record('reaches ready with no console errors', async () => {
-    app = await newPage(cdp, { viewport, touch });
+    app = await open({ viewport, touch });
     await app.send('Page.addScriptToEvaluateOnNewDocument', { source: INIT });
     await app.navigate(baseUrl);
+    await passAgeGate(app);
     await app.waitFor("document.getElementById('app').dataset.state === 'ready'",
       { timeout: READY_TIMEOUT, label: 'data-state to become ready' });
     await app.waitFor("!document.getElementById('text').disabled && window.__e2e.signed >= 1",
       { timeout: 60000, label: 'the first sentence to be signed' });
     if (app.errors.length) throw new Error(`console errors: ${app.errors.join(' | ')}`);
+    const contact = await app.evaluate("!!document.querySelector('.credits a[href=\"mailto:vedantdaga04@gmail.com\"]')");
+    if (!contact) throw new Error('the main page has no mailto link to the contact email');
     await shot('ready', app);
-    return `state ready; ${app.warnings.length} console warnings (not failures)`;
+    return `state ready; ${app.warnings.length} console warnings (not failures): ${app.warnings.join(' | ').slice(0, 300)}; contact link shown`;
   });
 
   if (!app) {
@@ -76,6 +123,20 @@ async function runSuite(opts) {
       results.push({ name, ok: false, ms: 0, detail: 'not run: the page did not reach ready' });
     }
   } else {
+    await record('content security policy: present, no unsafe sources, no violations, and it blocks an injected script', async () => {
+      const policy = await app.evaluate("(() => { const m = document.querySelector('meta[http-equiv=\"Content-Security-Policy\"]'); return m ? m.content : null; })()");
+      if (!policy) throw new Error('the page has no Content-Security-Policy meta tag');
+      if (/unsafe-|\*/.test(policy)) throw new Error(`the policy allows unsafe sources: ${policy}`);
+      const before = await app.evaluate('window.__csp.length');
+      if (before) throw new Error(`policy violations while loading: ${await app.evaluate('window.__csp.join(" | ")')}`);
+      // Negative control: a script added at run time has no hash in the policy, so it must not run.
+      await app.evaluate(`(() => { const s = document.createElement('script'); s.textContent = 'window.__cspProbe = 1';
+        document.head.appendChild(s); return true; })()`);
+      await app.waitFor('window.__csp.length > 0', { timeout: 5000, label: 'a violation report for the injected script' });
+      if (await app.evaluate('window.__cspProbe === 1')) throw new Error('an injected inline script ran: the policy is not enforced');
+      return `policy has hashes and CDN only; 0 violations while loading; injected script blocked (${await app.evaluate('window.__csp[0]')})`;
+    });
+
     await record('typing a sentence signs it', async () => {
       const before = await signedCount();
       await app.typeInto('#text', 'thank you');
@@ -134,7 +195,7 @@ async function runSuite(opts) {
 
   // Legal pages are plain HTML and need no WebGL, so they run in the same page after the app checks.
   await record('privacy and terms pages load and link to each other', async () => {
-    const page = app || await newPage(cdp, { viewport, touch });
+    const page = app || await open({ viewport, touch });
     const pages = [
       { file: 'privacy.html', h1: 'Privacy', other: 'terms.html' },
       { file: 'terms.html', h1: 'Terms of use', other: 'privacy.html' },
@@ -147,22 +208,181 @@ async function runSuite(opts) {
         { timeout: 30000, label: `${p.file} to load` });
       const h1 = await page.evaluate("document.querySelector('h1').textContent.trim()");
       if (!h1.includes(p.h1)) throw new Error(`${p.file} heading was ${JSON.stringify(h1)}`);
+      if (!(await page.evaluate("!!document.querySelector('meta[http-equiv=\"Content-Security-Policy\"]')"))) {
+        throw new Error(`${p.file} has no Content-Security-Policy meta tag`);
+      }
       const links = await page.evaluate(`[...document.querySelectorAll('a')].map(a => a.getAttribute('href'))`);
       if (!links.includes(p.other)) throw new Error(`${p.file} has no link to ${p.other}`);
       if (!links.includes('./')) throw new Error(`${p.file} has no link back to the app`);
+      if (!links.includes('mailto:vedantdaga04@gmail.com')) throw new Error(`${p.file} has no mailto link to the contact email`);
       const fresh = page.errors.slice(before);
       if (fresh.length) throw new Error(`${p.file} console errors: ${fresh.join(' | ')}`);
       await shot(p.file.replace('.html', ''), page);
       seen.push(p.file);
     }
     if (!app) await page.close();
-    return `loaded ${seen.join(', ')}`;
+    return `loaded ${seen.join(', ')}; contact email linked on both`;
   });
+
+  // The shared app page is not needed after this point (the checks below each open their own page).
+  if (app) {
+    await app.close();
+    live.delete(app);
+    app = null;
+  }
+
+  // A brand-new browser has not answered the age check. The privacy and terms pages must still open.
+  await record('privacy and terms are readable before the age check', async () => {
+    const page = await open({ viewport, touch });
+    for (const p of [{ file: 'privacy.html', h1: 'Privacy' }, { file: 'terms.html', h1: 'Terms of use' }]) {
+      await page.navigate(baseUrl + p.file);
+      await page.waitFor("document.readyState === 'complete' && !!document.querySelector('h1')",
+        { timeout: 30000, label: `${p.file} to load` });
+      const h1 = await page.evaluate("document.querySelector('h1').textContent.trim()");
+      if (!h1.includes(p.h1)) throw new Error(`${p.file} heading was ${JSON.stringify(h1)}`);
+      if (await page.evaluate("localStorage.getItem('signify.access') !== null")) throw new Error(`${p.file} stored an age result`);
+    }
+    await page.close();
+    return 'privacy and terms open in a new browser, before any age answer';
+  });
+
+  // Age check, before the app can be used. A visitor under 13 is blocked and the block is remembered.
+  await record('age check: under 13 is blocked, the app stays locked, and the block is remembered', async () => {
+    const page = await open({ viewport, touch });
+    await page.send('Page.addScriptToEvaluateOnNewDocument', { source: INIT });
+    await page.navigate(baseUrl);
+    await page.waitFor("!document.getElementById('gate').hidden && !document.getElementById('ageForm').hidden",
+      { label: 'the age question to be shown' });
+    if (!(await page.evaluate("document.activeElement === document.getElementById('age')"))) {
+      throw new Error('the age field does not have focus when the page opens');
+    }
+    // The app keeps loading behind the check. It must stay locked even once it is ready.
+    await page.waitFor("document.getElementById('app').dataset.state === 'ready'",
+      { timeout: READY_TIMEOUT, label: 'the app to finish loading behind the check' });
+    const beforePass = await page.evaluate(LOCK_STATE);
+    if (beforePass !== 'locked') throw new Error(`the app was not locked before the age check: ${beforePass}`);
+
+    await page.typeInto('#age', '12');
+    await page.pressEnter();
+    await page.waitFor("!document.getElementById('gateBlock').hidden", { label: 'the not-available message' });
+    const message = await page.evaluate("document.getElementById('gateBlock').textContent.trim()");
+    if (!/not available/i.test(message)) throw new Error(`block message was ${JSON.stringify(message)}`);
+    if (!(await page.evaluate("document.getElementById('ageForm').hidden"))) throw new Error('the age question is still shown after a block');
+    if (!(await page.evaluate("document.getElementById('gate').hidden === false"))) throw new Error('the block screen is not shown');
+    if ((await page.evaluate(LOCK_STATE)) !== 'locked') throw new Error('the app was unlocked after an under-13 answer');
+    const stored = await page.evaluate("localStorage.getItem('signify.access')");
+    if (stored !== 'blocked') throw new Error(`stored result was ${JSON.stringify(stored)}, expected "blocked"`);
+    const store = await page.evaluate(STORAGE_CHECK);
+    if (store.badKeys.length || store.ageLike) throw new Error(`unexpected storage: ${JSON.stringify(store)}`);
+    if (page.errors.length) throw new Error(`console errors: ${page.errors.join(' | ')}`);
+    await shot('age-blocked', page);
+
+    // The block is remembered: a new visit goes straight to the message, without the age question.
+    await page.navigate(baseUrl);
+    await page.waitFor("!document.getElementById('gateBlock').hidden", { label: 'the block to be remembered' });
+    if (!(await page.evaluate("document.getElementById('ageForm').hidden"))) throw new Error('the age question came back after a block');
+    if ((await page.evaluate(LOCK_STATE)) !== 'locked') throw new Error('the app was unlocked on a return visit after a block');
+    await page.close();
+    return 'under 13: app locked, block shown, "blocked" stored, no age stored, block remembered on return';
+  });
+
+  await record('age check: 13 or over passes and only a pass flag is kept', async () => {
+    const page = await open({ viewport, touch });
+    await page.send('Page.addScriptToEvaluateOnNewDocument', { source: INIT });
+    await page.navigate(baseUrl);
+    await passAgeGate(page, '13');
+    const stored = await page.evaluate("localStorage.getItem('signify.access')");
+    if (stored !== 'pass') throw new Error(`stored result was ${JSON.stringify(stored)}, expected "pass"`);
+    const store = await page.evaluate(STORAGE_CHECK);
+    if (store.badKeys.length || store.ageLike) throw new Error(`unexpected storage: ${JSON.stringify(store)}`);
+    await page.waitFor("document.getElementById('app').dataset.state === 'ready' && !document.getElementById('text').disabled",
+      { timeout: READY_TIMEOUT, label: 'the app to be ready after a pass' });
+    if (!(await page.evaluate("!document.getElementById('app').inert"))) throw new Error('the app is still inert after a pass');
+    await page.typeInto('#text', 'thank you');
+    await page.pressEnter();
+    await page.waitFor("window.__e2e.signed >= 1", { label: 'a sentence to be signed after the pass' });
+    if ((await page.evaluate('window.__e2e.last')) !== 'thank you') throw new Error('the sentence after the pass was not signed');
+    if (page.errors.length) throw new Error(`console errors: ${page.errors.join(' | ')}`);
+
+    // A return visit does not ask again.
+    await page.navigate(baseUrl);
+    await page.waitFor("document.getElementById('gate').hidden", { label: 'the age check to stay closed after a pass' });
+    await page.waitFor("document.getElementById('app').dataset.state === 'ready' && !document.getElementById('text').disabled",
+      { timeout: READY_TIMEOUT, label: 'the app to be ready on a return visit' });
+    await page.close();
+    return 'age 13: app opens, only "pass" stored, sentence signs, no question on a return visit';
+  });
+
+  await record('age check: a missing or impossible age is refused, and a valid one passes', async () => {
+    const page = await open({ viewport, touch });
+    await page.navigate(baseUrl);
+    await page.waitFor("!document.getElementById('gate').hidden && !document.getElementById('ageForm').hidden",
+      { label: 'the age question to be shown' });
+    const labelText = await page.evaluate("(document.getElementById('age').labels[0] || {}).textContent || ''");
+    if (!/age/i.test(labelText)) throw new Error(`the age field has no label: ${JSON.stringify(labelText)}`);
+    for (const value of ['', '130']) {
+      // Clear the message first, so the wait below sees the message from this entry and not the one before.
+      await page.evaluate("document.getElementById('gateErr').textContent = ''");
+      await page.typeInto('#age', value);
+      await page.pressEnter();
+      await page.waitFor("document.getElementById('gateErr').textContent.trim() !== ''",
+        { timeout: 10000, label: `a message after the age ${JSON.stringify(value)}` });
+      if (await page.evaluate("document.getElementById('gate').hidden")) throw new Error(`age ${JSON.stringify(value)} passed the check`);
+      if (await page.evaluate("localStorage.getItem('signify.access')") !== null) throw new Error(`age ${JSON.stringify(value)} stored a result`);
+    }
+    if ((await page.evaluate("document.getElementById('age').getAttribute('aria-invalid')")) !== 'true') {
+      throw new Error('the age field is not marked invalid after a refused entry');
+    }
+    await passAgeGate(page, '20');
+    if ((await page.evaluate("localStorage.getItem('signify.access')")) !== 'pass') throw new Error('a valid age did not store the pass result');
+    await page.close();
+    return 'empty and out-of-range ages refused with a message; a valid age passes';
+  });
+
+  // Layout and touch targets, checked at every size the devices run uses.
+  // Not listed: the skin-tone swatches (28 px, above the 24 px WCAG 2.2 minimum; five 44 px swatches would overlap
+  // the Replay button at 320 px wide), and the inline text links in the notes and credits.
+  await record('touch targets are at least 44 by 44 px', async () => {
+    const page = await open({ viewport, touch });
+    await page.navigate(baseUrl);
+    await passAgeGate(page);
+    await page.waitFor("document.getElementById('app').dataset.state === 'ready'",
+      { timeout: READY_TIMEOUT, label: 'data-state to become ready' });
+    const small = await page.evaluate(`(() => {
+      const shown = e => { const cs = getComputedStyle(e), r = e.getBoundingClientRect();
+        return cs.display !== 'none' && cs.visibility !== 'hidden' && r.width > 0 && r.height > 0; };
+      const names = ['#mic', '#text', '#say button', '#speed', '#zoom', '#style', '#replay', '.views label', '#reload'];
+      return names.flatMap(s => [...document.querySelectorAll(s)]).filter(shown)
+        .map(e => ({ n: (e.id ? '#' + e.id : e.className || e.tagName) + ' ' + (e.getAttribute('aria-label') || ''),
+          w: Math.round(e.getBoundingClientRect().width), h: Math.round(e.getBoundingClientRect().height) }))
+        .filter(t => t.w < 44 || t.h < 44);
+    })()`);
+    await page.close();
+    if (small.length) throw new Error(`controls smaller than 44 px: ${JSON.stringify(small)}`);
+    return 'every shown control is at least 44 by 44 px';
+  });
+
+  if (viewport && viewport.width > viewport.height) {
+    await record('landscape phone: the text input and mic button are on the first screen', async () => {
+      const page = await open({ viewport, touch });
+      await page.navigate(baseUrl);
+      await passAgeGate(page);
+      await page.waitFor("document.getElementById('app').dataset.state === 'ready'",
+        { timeout: READY_TIMEOUT, label: 'data-state to become ready' });
+      const m = await page.evaluate(`(() => ({ input: document.getElementById('text').getBoundingClientRect().bottom,
+        mic: document.getElementById('mic').getBoundingClientRect().bottom, height: window.innerHeight }))()`);
+      await page.close();
+      if (m.input > m.height || m.mic > m.height) {
+        throw new Error(`below the fold at ${viewport.width}x${viewport.height}: input bottom ${Math.round(m.input)}, mic bottom ${Math.round(m.mic)}`);
+      }
+      return `input bottom ${Math.round(m.input)} and mic bottom ${Math.round(m.mic)} of ${m.height} px`;
+    });
+  }
 
   // Opens a page whose requests for the named sign files fail, the way a content blocker or a dropped
   // connection would. Returns { page, blockedCount() }.
   const openBlocked = async (files) => {
-    const page = await newPage(cdp, { viewport, touch });
+    const page = await open({ viewport, touch });
     let blocked = 0;
     page.onPaused = async params => {
       const file = new URL(params.request.url).pathname.split('/').pop();
@@ -176,6 +396,7 @@ async function runSuite(opts) {
     await page.send('Page.addScriptToEvaluateOnNewDocument', { source: INIT_BLOCKED });
     await page.send('Fetch.enable', { patterns: files.map(f => ({ urlPattern: `*${f}*` })) });
     await page.navigate(baseUrl);
+    await passAgeGate(page);
     return { page, blockedCount: () => blocked };
   };
 
@@ -271,15 +492,78 @@ async function runSuite(opts) {
     return `core sentence signed; "${later}" not signed or fingerspelled; user told: ${JSON.stringify(told)}`;
   });
 
+  // The note under a signed sentence (its ASL order) must survive the rest of the signs arriving. The rest file is
+  // held open until the note has been shown, so the download's progress messages come after it.
+  await record('the note under a signed sentence stays when the rest of the signs arrive', async () => {
+    const page = await open({ viewport, touch });
+    let held = null;
+    page.onPaused = async params => { held = params.requestId; };
+    await page.send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__partDone = 0;
+      document.addEventListener('signpart', e => { window.__partDone = Math.max(window.__partDone, e.detail.part + 1); });` });
+    await page.send('Fetch.enable', { patterns: [{ urlPattern: `*${packFiles.rest}*` }] });
+    await page.navigate(baseUrl);
+    await passAgeGate(page);
+    await page.waitFor("document.getElementById('app').dataset.state === 'ready'",
+      { timeout: READY_TIMEOUT, label: 'data-state to become ready' });
+    await page.waitFor("!!document.getElementById('note') && document.getElementById('note').textContent.includes('ASL order')",
+      { timeout: 60000, label: 'the note for the first sentence (core signs only) to be shown' });
+    if (!held) throw new Error(`${packFiles.rest} was not requested while the check was waiting`);
+    const before = await page.evaluate("document.getElementById('note').textContent");
+    await page.send('Fetch.continueRequest', { requestId: held });
+    await page.waitFor('window.__partDone >= 2', { timeout: 60000, label: 'the rest of the signs to load' });
+    await new Promise(r => setTimeout(r, 500));
+    const after = await page.evaluate("document.getElementById('note').textContent");
+    if (!after.includes('ASL order')) {
+      throw new Error(`the note was cleared when the signs arrived: before ${JSON.stringify(before)}, after ${JSON.stringify(after)}`);
+    }
+    if (/Loading the signs/.test(after)) throw new Error(`a loading message is still shown: ${JSON.stringify(after)}`);
+    await page.close();
+    return `note kept: ${after.slice(0, 80)}`;
+  });
+
+  // A sentence that has to wait for a sign file must not keep the note of the sentence before it, which describes
+  // different words. The waiting message is shown instead, and the new sentence's note appears once it is signed.
+  await record('a sentence waiting for signs does not keep the note of the sentence before it', async () => {
+    const page = await open({ viewport, touch });
+    let held = null;
+    page.onPaused = async params => { held = params.requestId; };
+    await page.send('Fetch.enable', { patterns: [{ urlPattern: `*${packFiles.rest}*` }] });
+    await page.navigate(baseUrl);
+    await passAgeGate(page);
+    await page.waitFor("document.getElementById('app').dataset.state === 'ready'",
+      { timeout: READY_TIMEOUT, label: 'data-state to become ready' });
+    await page.waitFor("!!document.getElementById('note') && document.getElementById('note').textContent.includes('ASL order')",
+      { timeout: 60000, label: 'the note for the first sentence (core signs only) to be shown' });
+    if (!held) throw new Error(`${packFiles.rest} was not requested while the check was waiting`);
+    await page.waitFor("typeof window.signText === 'function'", { timeout: 60000, label: 'window.signText' });
+    await page.evaluate("window.signText('abdomen'); true");
+    await page.waitFor("document.getElementById('note').textContent.includes('Your sentence will sign')",
+      { timeout: 60000, label: 'the waiting message for the new sentence' });
+    const waiting = await page.evaluate("document.getElementById('note').textContent");
+    if (/ASL order/.test(waiting)) {
+      throw new Error(`the note of the previous sentence is still shown while the new one waits: ${JSON.stringify(waiting)}`);
+    }
+    await page.send('Fetch.continueRequest', { requestId: held });
+    await page.waitFor("document.getElementById('note').textContent.includes('ASL order: ABDOMEN')",
+      { timeout: 60000, label: 'the new sentence to be signed and its note shown' });
+    const after = await page.evaluate("document.getElementById('note').textContent");
+    if (/Loading the signs|Your sentence will sign/.test(after)) {
+      throw new Error(`a waiting message is still shown after the signs arrived: ${JSON.stringify(after)}`);
+    }
+    await page.close();
+    return `waiting note: "${waiting.slice(0, 60)}"; after: "${after.slice(0, 40)}"`;
+  });
+
   // Slow timers, as in a background tab. The core signs can then arrive before the player is built, and the page
   // must still set up its sign panel: ready, no console errors, the second sign file requested, and a word whose
   // sign is in that file signs.
   await record('slow background timers: sign pack arriving before the player still signs a later sign', async () => {
     const word = 'abdomen';
-    const page = await newPage(cdp, { viewport, touch });
+    const page = await open({ viewport, touch });
     await page.send('Page.addScriptToEvaluateOnNewDocument', { source: INIT_BLOCKED });
     await page.send('Page.addScriptToEvaluateOnNewDocument', { source: SLOW_TIMERS });
     await page.navigate(baseUrl);
+    await passAgeGate(page);
     await page.waitFor("document.getElementById('app').dataset.state === 'ready'",
       { timeout: READY_TIMEOUT, label: 'data-state to become ready' });
     await page.waitFor("window.__e2e.signed >= 1 || window.__e2e.signsError !== null",
@@ -313,4 +597,28 @@ async function runSuite(opts) {
   return results;
 }
 
-module.exports = { runSuite, STRAIGHT, CURLY };
+// A short landscape phone (740 x 360, a small Android held sideways). The text input and mic must be on the first
+// screen; before the fix the input's bottom edge was at 380 px. Runs its own page; returns [{ name, ok, ms, detail }].
+async function runShortLandscape({ cdp, baseUrl }) {
+  const name = 'short landscape phone (740 x 360): text input and mic are on the first screen';
+  const start = Date.now();
+  const page = await newPage(cdp, { viewport: { width: 740, height: 360, dpr: 2, mobile: true }, touch: true });
+  try {
+    await page.navigate(baseUrl);
+    await passAgeGate(page);
+    await page.waitFor("document.getElementById('app').dataset.state === 'ready'",
+      { timeout: READY_TIMEOUT, label: 'data-state to become ready' });
+    const m = await page.evaluate(`(() => ({ input: document.getElementById('text').getBoundingClientRect().bottom,
+      mic: document.getElementById('mic').getBoundingClientRect().bottom, height: window.innerHeight }))()`);
+    if (m.input > m.height || m.mic > m.height) {
+      throw new Error(`below the fold: input bottom ${Math.round(m.input)}, mic bottom ${Math.round(m.mic)}, height ${m.height}`);
+    }
+    return { name, ok: true, ms: Date.now() - start, detail: `input bottom ${Math.round(m.input)} of ${m.height} px` };
+  } catch (err) {
+    return { name, ok: false, ms: Date.now() - start, detail: err.message };
+  } finally {
+    await page.close();
+  }
+}
+
+module.exports = { runSuite, runShortLandscape, passAgeGate, STRAIGHT, CURLY };

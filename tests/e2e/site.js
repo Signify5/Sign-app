@@ -27,19 +27,24 @@ function pythonCommand() {
 }
 
 // Runs: python -m gloss_to_asl.library --from-pack --web <dir>, as the deploy job does.
-function buildSite() {
+// telemetryUrl: the value of TELEMETRY_URL for this build. Leave it undefined for a build with no collector
+// (the variable is removed from the environment, so nothing inherited from the shell can turn it on).
+function buildSite({ telemetryUrl } = {}) {
   const out = fs.mkdtempSync(path.join(os.tmpdir(), 'signify-site-'));
   const web = path.join(out, 'web');
+  const env = { ...process.env };
+  if (telemetryUrl === undefined) delete env.TELEMETRY_URL;
+  else env.TELEMETRY_URL = telemetryUrl;
   const res = spawnSync(pythonCommand(), [
     '-m', 'gloss_to_asl.library', '--from-pack', '--web', web,
     '-o', path.join(out, 'library.html'),
-  ], { cwd: REPO, encoding: 'utf8', timeout: 600000 });
+  ], { cwd: REPO, encoding: 'utf8', timeout: 600000, env });
   if (res.error) throw new Error(`could not start ${pythonCommand()}: ${res.error.message}`);
   if (res.status !== 0) throw new Error(`site build failed (exit ${res.status}): ${(res.stderr || '').slice(-1500)}`);
   for (const name of ['index.html', 'privacy.html', 'terms.html']) {
     if (!fs.existsSync(path.join(web, name))) throw new Error(`build did not write ${name}`);
   }
-  return { web, dir: out };
+  return { web, dir: out, telemetryUrl };
 }
 
 // The sign pack is split in two files, listed in the page's LIB json as parts: [{"url":"<file>?v=<hash>",...},...].

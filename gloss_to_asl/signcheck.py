@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import json
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
@@ -10,6 +11,7 @@ import numpy as np
 
 from gloss_to_asl.animate import REST_Y, arm_raised
 from gloss_to_asl.motion import HANDS, Motion
+from gloss_to_asl.pins import ASLLEX_SIGNDATA_SHA256, IntegrityError, verify
 
 ASLLEX_URL = "https://osf.io/download/9nygd/"
 ASLLEX_PATH = Path("datasets") / "asllex" / "signdata.csv"
@@ -210,6 +212,8 @@ def _against(e: dict, f: Form) -> List[str]:
 def load_asllex(path: Path = ASLLEX_PATH) -> Dict[str, List[dict]]:
     if not Path(path).is_file():
         return {}
+    # Checked before it is read. A copy that does not match is removed and IntegrityError is raised.
+    verify(path, ASLLEX_SIGNDATA_SHA256, f"ASL-LEX ({ASLLEX_PATH}, from {ASLLEX_URL})")
     out: Dict[str, List[dict]] = {}
     with open(path, encoding="utf-8", errors="replace", newline="") as fh:
         for row in csv.DictReader(fh):
@@ -299,7 +303,10 @@ def main(argv: Optional[List[str]] = None) -> None:
     args = ap.parse_args(argv)
     index = ClipIndex.load()
     cache_arms(index, CLIPS_DIR, args.workers)
-    lex = load_asllex()
+    try:
+        lex = load_asllex()
+    except IntegrityError as exc:
+        sys.exit(str(exc))
     if not lex:
         print(f"no ASL-LEX at {ASLLEX_PATH} (download {ASLLEX_URL}); only tracking faults are checked")
     checked = check_index(index, lex)

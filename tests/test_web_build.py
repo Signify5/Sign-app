@@ -35,7 +35,7 @@ GLOSS_API_VALUE = "https://gloss.example.test/api/"
 # Every placeholder the two templates are expected to contain. If a template renames one,
 # the "no placeholders left" test would otherwise pass vacuously.
 EXPECTED_PLACEHOLDERS = {
-    SITE_TPL: {"ENGINE", "TITLE", "CAUTION_TEXT", "GLOSSAPI"},
+    SITE_TPL: {"ENGINE", "TITLE", "CAUTION_TEXT", "GLOSSAPI", "TELEMETRY"},
     PLAYER_TPL: {"TITLE", "RIG", "TIMELINE", "LIBRARY", "BODY", "GLOSS"},
 }
 PLACEHOLDER = re.compile(r"/\*([A-Z_]+)\*/")
@@ -233,6 +233,62 @@ class WebBuildTests(unittest.TestCase):
                        "29 November 2026"]:
             self.assertIn(needle, privacy)
         self.assertNotIn("translator service at", privacy, "translator text leaked into no-API privacy page")
+
+    def test_age_check_comes_before_the_app_and_locks_it(self):
+        html = self.index_html
+        self.assertLess(html.index('id="gate"'), html.index('id="app"'), "the age check should come before the app")
+        self.assertIn('<section id="gate" class="gate" aria-labelledby="gateTitle" hidden>', html)
+        self.assertIn('<div class="app" id="app" data-state="loading">', html)
+        self.assertIn("app.inert=gateState!=='pass';", html)
+        for needle in ['<form id="ageForm"', '<input id="age" type="number"', '<label for="age">',
+                       'id="gateErr"', 'id="gateBlock"', "const GATE_KEY='signify.access'",
+                       "localStorage.setItem(GATE_KEY,gateState)", "if(gateState==='pass')enableInputs();"]:
+            self.assertIn(needle, html)
+        # The question itself must not hint at the 13 threshold.
+        question = html[html.index('<form id="ageForm"'):html.index('<div id="gateBlock"')]
+        self.assertNotIn("13", question)
+
+    def test_age_check_keeps_only_the_access_key_in_storage(self):
+        # The only new key is signify.access; the age is never written to storage.
+        html = self.index_html
+        self.assertEqual(html.count("localStorage.setItem("), 3, "expected: speed, style (in the player) and the access flag")
+        self.assertIn("localStorage.setItem(GATE_KEY,gateState)", html)
+
+    def test_privacy_page_states_the_age_rule_and_the_new_key(self):
+        privacy = (self.no_api_dir / "web" / "privacy.html").read_text(encoding="utf-8")
+        for needle in ["signify.access", "under 13", "The age itself is not saved and is not sent anywhere",
+                       "three items in your browser", 'id="children"', "Age and children"]:
+            self.assertIn(needle, privacy)
+
+    def test_contact_and_mailto_on_main_page_privacy_and_terms(self):
+        mailto = 'href="mailto:vedantdaga04@gmail.com"'
+        terms = (self.no_api_dir / "web" / "terms.html").read_text(encoding="utf-8")
+        privacy = (self.no_api_dir / "web" / "privacy.html").read_text(encoding="utf-8")
+        for name, page in [("index", self.index_html), ("privacy", privacy), ("terms", terms)]:
+            self.assertIn(mailto, page, name)
+            self.assertIn("Vedant Daga", page, name)
+
+    def test_terms_and_pages_do_not_call_the_code_gpl(self):
+        terms = (self.no_api_dir / "web" / "terms.html").read_text(encoding="utf-8")
+        self.assertIn("All rights reserved", terms)
+        for name, page in [("index", self.index_html), ("privacy", (self.no_api_dir / "web" / "privacy.html").read_text(encoding="utf-8")),
+                           ("terms", terms), ("library", self.library_html)]:
+            self.assertNotIn("Code is GPL", page, name)
+            self.assertNotIn("free software under", page, name)
+            self.assertNotIn("GPL-3.0 license in LICENSE cover", page, name)
+
+    def test_license_file_is_all_rights_reserved(self):
+        text = (REPO / "LICENSE").read_text(encoding="ascii")
+        self.assertTrue(text.startswith("All rights reserved"))
+        self.assertIn("Copyright 2026 Vedant Daga and the Signify contributors.", text)
+        self.assertIn("No permission is granted to use, run, copy, modify", text)
+        self.assertNotIn("GNU GENERAL PUBLIC LICENSE", text)
+
+    def test_landscape_phone_layout_rule_is_in_the_page(self):
+        # Short landscape phones (360 to 390 px high): the input and mic must fit on the first screen.
+        self.assertIn("@media (max-width:959px) and (orientation:landscape) and (max-height:500px){#view{height:170px;min-height:0}"
+                      ".brand{padding:8px 16px}.controls{padding-top:10px}.input{gap:6px}}",
+                      self.index_html)
 
     def test_signs_failure_has_its_own_error_event(self):
         # Only a failure of the hands may show "The hands could not load": the sign handler must not reuse it.

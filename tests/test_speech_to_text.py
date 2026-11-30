@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -211,6 +212,120 @@ class SessionTests(unittest.TestCase):
             self.assertEqual(paths["txt"].read_text(encoding="utf-8"), "Good morning.")
             data = json.loads(paths["json"].read_text(encoding="utf-8"))
             self.assertEqual(data, {"segments": ["Good morning."]})
+
+
+class _FakeAudio:
+    """Stands in for AudioCapture: records what start() was given and never opens a microphone.
+
+    Like the real capture, it writes a WAV file only when given a path.
+    """
+
+    def __init__(self):
+        self.started_with = "not started"
+
+    def start(self, wav_path=None):
+        self.started_with = wav_path
+        if wav_path is not None:
+            Path(wav_path).write_bytes(b"RIFF fake wav")
+
+    def pause(self):
+        pass
+
+    def resume(self):
+        pass
+
+    def stop(self):
+        return self.started_with if isinstance(self.started_with, Path) else None
+
+    def get_chunk(self, timeout=None):
+        time.sleep(0.01)
+        return None
+
+
+@unittest.skipUnless(HAVE_SESSION_DEPS, "sounddevice is not installed (audio.py imports it)")
+class RecordingTests(unittest.TestCase):
+    """Recording to a WAV file is opt-in (M3): off by default, visible while on, and export works either way."""
+
+    def _session(self, recordings, **kwargs):
+        audio = _FakeAudio()
+        session = SignifySession(
+            _FakeEngine(final_text="good morning"),
+            vad=_FakeVAD(),
+            sample_rate=SR,
+            partial_interval_s=0.5,
+            silence_finalize_s=0.9,
+            recordings_dir=recordings,
+            audio_factory=lambda: audio,
+            **kwargs,
+        )
+        return session, audio
+
+    def _say_good_morning(self, session):
+        for _ in range(10):
+            session.feed_audio(CHUNK, SR)
+        for _ in range(10):
+            session.feed_audio(QUIET, SR)
+
+    def test_recording_is_off_by_default(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            session, audio = self._session(tmp)
+            session.start()
+            try:
+                self.assertIsNone(audio.started_with)  # the microphone was not given a WAV path
+                self.assertIsNone(session.wav_path)
+                self.assertFalse(session.is_recording)
+            finally:
+                session.stop()
+            self.assertEqual(list(Path(tmp).glob("*.wav")), [])
+
+    def test_transcription_works_with_recording_off(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            session, _ = self._session(tmp)
+            finals = []
+            session.on_final(lambda r: finals.append(r.text))
+            session.start()
+            self._say_good_morning(session)
+            session.stop()
+            self.assertEqual(finals, ["Good morning."])
+
+    def test_recording_on_writes_one_wav_in_the_recordings_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            session, audio = self._session(tmp, record_audio=True)
+            session.start()
+            try:
+                self.assertEqual(Path(audio.started_with).parent, Path(tmp))
+                self.assertEqual(session.wav_path, audio.started_with)
+                self.assertTrue(session.is_recording)
+                session.pause()
+                self.assertFalse(session.is_recording)  # no audio is written while paused
+                session.resume()
+                self.assertTrue(session.is_recording)
+            finally:
+                session.stop()
+            self.assertFalse(session.is_recording)
+            self.assertEqual(len(list(Path(tmp).glob("*.wav"))), 1)
+
+    def test_export_without_a_recording_writes_only_text_named_for_the_session(self):
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as out:
+            session, _ = self._session(tmp)
+            session.start()
+            self._say_good_morning(session)
+            session.stop()
+            paths = session.export(out)
+            names = sorted(p.name for p in Path(out).iterdir())
+            self.assertEqual(names, sorted([paths["txt"].name, paths["json"].name]))
+            self.assertTrue(paths["txt"].name.startswith("session_"), paths["txt"].name)
+            self.assertEqual(paths["txt"].read_text(encoding="utf-8"), "Good morning.")
+
+    def test_export_with_a_recording_copies_the_wav_too(self):
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as out:
+            session, _ = self._session(tmp, record_audio=True)
+            session.start()
+            self._say_good_morning(session)
+            session.stop()
+            paths = session.export(out)
+            self.assertEqual(Path(out, session.wav_path.name).read_bytes(), b"RIFF fake wav")
+            self.assertEqual(paths["txt"].stem, session.wav_path.stem)
 
 
 if __name__ == "__main__":

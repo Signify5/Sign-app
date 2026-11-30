@@ -37,29 +37,33 @@ class AudioCapture:
         self._wav_path: Optional[Path] = None
         self._lock = threading.Lock()
         self._active = False
+        self._started = False
 
     def is_active(self) -> bool:
         return self._active
 
-    def start(self, wav_path: Path) -> None:
+    def start(self, wav_path: Optional[Path] = None) -> None:
+        """Opens the microphone. Audio is written to wav_path only if one is given; otherwise nothing is saved."""
         if self._active:
             raise AudioCaptureError("capture already active")
-        self._wav_path = Path(wav_path)
-        self._wav_path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            writer = wave.open(str(self._wav_path), "wb")
-            writer.setnchannels(self.channels)
-            writer.setsampwidth(2)
-            writer.setframerate(self.sample_rate)
-        except OSError as exc:
-            raise AudioCaptureError(f"could not open WAV file for writing: {exc}") from exc
-        self._wav_writer = writer
+        self._wav_path = Path(wav_path) if wav_path is not None else None
+        if self._wav_path is not None:
+            self._wav_path.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                writer = wave.open(str(self._wav_path), "wb")
+                writer.setnchannels(self.channels)
+                writer.setsampwidth(2)
+                writer.setframerate(self.sample_rate)
+            except OSError as exc:
+                raise AudioCaptureError(f"could not open WAV file for writing: {exc}") from exc
+            self._wav_writer = writer
+        self._started = True
         self._open_stream()
 
     def resume(self) -> None:
         if self._active:
             raise AudioCaptureError("capture already active")
-        if self._wav_writer is None:
+        if not self._started:
             raise AudioCaptureError("resume() called before start()")
         self._open_stream()
 
@@ -107,14 +111,15 @@ class AudioCapture:
             self._stream = None
         self._active = False
 
-    def stop(self) -> Path:
+    def stop(self) -> Optional[Path]:
+        """Closes the microphone and the WAV file, if there was one. Returns the WAV path, or None if not recording."""
+        if not self._started:
+            raise AudioCaptureError("stop() called before start()")
         self.pause()
         with self._lock:
             if self._wav_writer is not None:
                 self._wav_writer.close()
                 self._wav_writer = None
-        if self._wav_path is None:
-            raise AudioCaptureError("stop() called before start()")
         return self._wav_path
 
     def get_chunk(self, timeout: Optional[float] = None) -> Optional[np.ndarray]:

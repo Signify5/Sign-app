@@ -1,0 +1,7 @@
+User-agent: *
+# Disallow is written first: some crawlers apply rules in the order written, others use the longest match.
+# Both give the same result for these paths.
+Disallow: /Sign-app/staging/
+Allow: /Sign-app/
+
+Sitemap: https://signify5.github.io/Sign-app/sitemap.xml

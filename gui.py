@@ -6,6 +6,7 @@ from typing import Optional
 
 from PySide6.QtCore import Qt, Signal, Slot
 from PySide6.QtWidgets import (
+    QCheckBox,
     QFileDialog,
     QHBoxLayout,
     QLabel,
@@ -69,6 +70,23 @@ class MainWindow(QMainWindow):
         control_row.addWidget(self.clear_btn)
         layout.addLayout(control_row)
 
+        # Off by default. Locked while a session runs, so the setting cannot change mid-recording.
+        record_row = QHBoxLayout()
+        self.record_chk = QCheckBox("Save microphone audio to a WAV file (off)")
+        self.record_chk.setChecked(False)
+        self.record_chk.toggled.connect(
+            lambda on: self.record_chk.setText(
+                "Save microphone audio to a WAV file (on)" if on else "Save microphone audio to a WAV file (off)"
+            )
+        )
+        self.rec_label = QLabel()
+        self.rec_label.setStyleSheet("color: #7a1a22; font-weight: bold;")
+        self.rec_label.hide()
+        record_row.addWidget(self.record_chk)
+        record_row.addStretch(1)
+        record_row.addWidget(self.rec_label)
+        layout.addLayout(record_row)
+
         self.transcript_view = QTextEdit()
         self.transcript_view.setReadOnly(True)
         layout.addWidget(self.transcript_view, stretch=1)
@@ -127,6 +145,7 @@ class MainWindow(QMainWindow):
         if detail:
             label += f": {detail}"
         self._set_status_style(state, label)
+        self._update_recording_widgets(state)
 
         if state == "loading":
             self.start_stop_btn.setEnabled(False)
@@ -154,13 +173,24 @@ class MainWindow(QMainWindow):
             self._stop_session()
 
     def _start_session(self) -> None:
-        self._session = SignifySession(engine=VoskAdapter(), vad=SileroVAD())
+        self._session = SignifySession(
+            engine=VoskAdapter(), vad=SileroVAD(), record_audio=self.record_chk.isChecked()
+        )
         self._session.on_partial(lambda r: self.partial_received.emit(r.text))
         self._session.on_final(lambda r: self.final_received.emit(r.text))
         self._session.on_status(lambda e: self.status_received.emit(e.state, e.detail or ""))
 
         self.start_stop_btn.setEnabled(False)
+        self.record_chk.setEnabled(False)
         threading.Thread(target=self._session.start, daemon=True).start()
+
+    def _update_recording_widgets(self, state: str) -> None:
+        recording = self._session is not None and self._session.is_recording
+        self.rec_label.setVisible(recording)
+        if recording:
+            self.rec_label.setText(f"REC  Saving microphone audio to {self._session.wav_path}")
+        if state in ("stopped", "error"):
+            self.record_chk.setEnabled(True)
 
     def _stop_session(self) -> None:
         if self._session is None:

@@ -11,6 +11,7 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from unittest import mock
 
 REPO = Path(__file__).resolve().parent.parent
 if str(REPO) not in sys.path:
@@ -73,6 +74,12 @@ class _Server:
 
 
 class SetupModelDownload(unittest.TestCase):
+
+    def setUp(self):
+        # The test server is plain http on 127.0.0.1. Production allows only https (see test_url_schemes.py).
+        patcher = mock.patch("gloss_to_asl.netretry.ALLOWED_SCHEMES", ("http", "https"))
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def test_transient_503_is_retried_and_the_full_file_is_saved(self):
         with _Server(["503", "ok"]) as srv, tempfile.TemporaryDirectory() as tmp:

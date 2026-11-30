@@ -2,6 +2,9 @@
 
 Transient failures are retried with exponential backoff (1 s, 2 s, 4 s): connection errors, timeouts, and HTTP
 408, 429 and 5xx. Permanent failures are raised at once, for example HTTP 404 or a bad certificate.
+
+Only https URLs are fetched (ALLOWED_SCHEMES), including the target of a redirect. Other schemes such as file://
+are refused before any request is made.
 """
 from __future__ import annotations
 
@@ -11,6 +14,7 @@ import socket
 import ssl
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Callable, Optional, TypeVar
@@ -19,7 +23,26 @@ T = TypeVar("T")
 TRIES = 4
 BASE_DELAY_S = 1.0
 DEFAULT_TIMEOUT_S = 60.0
+ALLOWED_SCHEMES = ("https",)
 log = logging.getLogger(__name__)
+
+
+def check_scheme(url: str) -> None:
+    scheme = urllib.parse.urlsplit(url).scheme.lower()
+    if scheme not in ALLOWED_SCHEMES:
+        allowed = " or ".join(ALLOWED_SCHEMES)
+        raise ValueError(f"refusing to download {url!r}: only {allowed} URLs are allowed")
+
+
+class _SchemeCheckedRedirects(urllib.request.HTTPRedirectHandler):
+    """Stops a redirect from leaving the allowed schemes (for example https to http or file)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        check_scheme(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_OPENER = urllib.request.build_opener(_SchemeCheckedRedirects)
 
 
 def is_transient(exc: BaseException) -> bool:
@@ -57,11 +80,12 @@ def retry(action: Callable[[], T], what: str, tries: int = TRIES, base: float = 
 
 def fetch_bytes(url: str, user_agent: Optional[str] = None, timeout: float = DEFAULT_TIMEOUT_S,
                 sleep: Callable[[float], None] = time.sleep) -> bytes:
+    check_scheme(url)
     headers = {"User-Agent": user_agent} if user_agent else {}
 
     def once() -> bytes:
         req = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _OPENER.open(req, timeout=timeout) as resp:
             data = resp.read()
         if not data:
             raise ConnectionError("empty response")
@@ -73,11 +97,12 @@ def fetch_bytes(url: str, user_agent: Optional[str] = None, timeout: float = DEF
 def download(url: str, dest: Path, timeout: float = DEFAULT_TIMEOUT_S,
              sleep: Callable[[float], None] = time.sleep) -> Path:
     """Saves url to dest through a .part file, so a failed download never leaves a partial file behind."""
+    check_scheme(url)
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(dest.name + ".part")
 
     def once() -> None:
-        with urllib.request.urlopen(urllib.request.Request(url), timeout=timeout) as resp, open(tmp, "wb") as fh:
+        with _OPENER.open(urllib.request.Request(url), timeout=timeout) as resp, open(tmp, "wb") as fh:
             shutil.copyfileobj(resp, fh)  # a cut-off body ends early without an error, so check the size below
             expected = resp.headers.get("Content-Length")
         got = tmp.stat().st_size

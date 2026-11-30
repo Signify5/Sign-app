@@ -29,7 +29,6 @@ def in_venv() -> bool:
     return Path(sys.prefix).resolve() == VENV.resolve()
 
 
-
 def bootstrap(argv: list) -> None:
     if sys.version_info < (3, 11):
         sys.exit(f"Signify needs Python 3.11 or newer (this is {sys.version.split()[0]}).")
@@ -44,14 +43,21 @@ def bootstrap(argv: list) -> None:
     sys.exit(subprocess.run([str(VENV_PYTHON), __file__, *argv], cwd=ROOT).returncode)
 
 
-
-def download(url: str, dest: Path) -> None:
-    # netretry is stdlib-only, so this import needs no package from requirements.txt.
+def download(url: str, dest: Path, sha256: str | None = None) -> None:
+    # netretry and pins are stdlib-only, so this import needs no package from requirements.txt.
+    # With sha256, the file is checked against that pin before it is returned; a mismatch removes it and raises.
     from gloss_to_asl.netretry import download as download_with_retry
-    download_with_retry(url, dest)
+    from gloss_to_asl.pins import download_pinned
+
+    if sha256 is None:
+        download_with_retry(url, dest)
+    else:
+        download_pinned(url, dest, sha256, dest.name)
 
 
 def setup_speech_models() -> None:
+    from gloss_to_asl.pins import VOSK_MODEL_ZIP_SHA256
+
     step("Speech models")
     dest = MODELS_DIR / "vosk"
     if dest.is_dir() and any(dest.iterdir()):
@@ -60,7 +66,8 @@ def setup_speech_models() -> None:
         MODELS_DIR.mkdir(exist_ok=True)
         print(f"vosk: downloading {VOSK_MODEL_URL}")
         zip_path = MODELS_DIR / f"{VOSK_MODEL_NAME}.zip"
-        download(VOSK_MODEL_URL, zip_path)
+        # The zip is checked against its SHA-256 before it is opened or extracted.
+        download(VOSK_MODEL_URL, zip_path, VOSK_MODEL_ZIP_SHA256)
         with zipfile.ZipFile(zip_path) as zf:
             zf.extractall(MODELS_DIR)
         if dest.exists():
@@ -79,9 +86,10 @@ def build_pages() -> None:
 
 
 def rebuild_signs() -> None:
+    # TLS certificates are always verified here. Videos from hosts whose certificate does not match are
+    # reported as failed links by setup_clips.
     step("Downloading the WLASL videos and tracking the hands (hours; stop and re-run any time)")
-    run(sys.executable, "-m", "gloss_to_asl.setup_clips", "--max-glosses", "0", "--max-per-gloss", "3",
-        "--insecure-host", "aslsignbank.haskins.yale.edu")
+    run(sys.executable, "-m", "gloss_to_asl.setup_clips", "--max-glosses", "0", "--max-per-gloss", "3")
     step("Checking the signs against ASL-LEX")
     run(sys.executable, "-m", "gloss_to_asl.signcheck", "--apply")
     build_pages()
