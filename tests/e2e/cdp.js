@@ -17,6 +17,7 @@ class Cdp extends EventEmitter {
     super();
     this.child = child;
     this.nextId = 1;
+    this.setMaxListeners(0); // one listener per page opened in the run; the checks open many pages
     this.pending = new Map();
     this.buf = Buffer.alloc(0);
     this.closed = false;
@@ -48,7 +49,7 @@ class Cdp extends EventEmitter {
   }
 
   send(method, params = {}, sessionId) {
-    if (this.closed) return Promise.reject(new Error(`${method}: browser is closed`));
+    if (this.closed) return Promise.reject(new Error(`${method}: browser is closed${this.exitInfo ? " (" + this.exitInfo + ")" : ""}`));
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject, method });
@@ -95,6 +96,7 @@ async function launchBrowser(exe) {
   child.stderr.on('data', chunk => { stderrTail = (stderrTail + chunk).slice(-4000); });
   const cdp = new Cdp(child);
   const exited = new Promise(resolve => child.once('exit', code => {
+    cdp.exitInfo = `exit code ${code}, stderr: ${stderrTail.slice(-600)}`;
     cdp.failAll(`browser exited with code ${code}. stderr: ${stderrTail.slice(-600)}`);
     resolve();
   }));
@@ -123,9 +125,12 @@ class Page {
     this.errors = [];
     this.warnings = [];
     this.onPaused = null;
-    cdp.on('event', (sid, method, params) => {
+    this.closed = false;
+    // Kept so close() can remove it: a listener left behind would still be called for every event of the run.
+    this._listener = (sid, method, params) => {
       if (sid === this.sessionId) this._onEvent(method, params);
-    });
+    };
+    cdp.on('event', this._listener);
   }
 
   _onEvent(method, params) {
@@ -221,7 +226,12 @@ class Page {
     fs.writeFileSync(file, Buffer.from(data, 'base64'));
   }
 
+  // Closes the page and its browser context. A page left open keeps running its render loop (three.js draws
+  // every frame), so it slows every check that runs after it. Safe to call more than once.
   async close() {
+    if (this.closed) return;
+    this.closed = true;
+    this.cdp.off('event', this._listener);
     await this.cdp.send('Target.disposeBrowserContext', { browserContextId: this.browserContextId }).catch(() => {});
   }
 }

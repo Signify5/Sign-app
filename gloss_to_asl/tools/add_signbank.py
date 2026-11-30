@@ -11,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from gloss_to_asl.clips import CLIPS_DIR, INDEX_FILENAME
+from gloss_to_asl.clips import CLIPS_DIR, INDEX_FILENAME, SAFE_GLOSS, SAFE_ID, child_path, is_safe_name
 from gloss_to_asl.netretry import fetch_bytes
 
 EXPANSION = ROOT / "datasets" / "expansion"
@@ -57,7 +57,12 @@ def main() -> None:
         if not row or not row["video_url"] or f"signbank-{cid}" in have:
             continue
         gloss = r["word"].lower()
-        jobs.append((gloss, cid, row["video_url"], str(clips_dir / "motion" / gloss / f"signbank-{cid}.npz")))
+        # The word and id become file names, so only the safe forms are used (see clips.SAFE_GLOSS).
+        if not is_safe_name(gloss, SAFE_GLOSS) or not is_safe_name(cid, SAFE_ID):
+            print(f"skipped unsafe name: word {r['word']!r}, id {cid!r}")
+            continue
+        motion_path = child_path(clips_dir, "motion", gloss, f"signbank-{cid}.npz")
+        jobs.append((gloss, cid, row["video_url"], str(motion_path)))
     if args.limit:
         jobs = jobs[:args.limit]
     added, failed = 0, []

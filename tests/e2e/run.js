@@ -10,7 +10,8 @@ const fs = require('fs');
 const { launchBrowser } = require('./cdp');
 const { findBrowser } = require('./browsers');
 const { buildSite, signPackFiles, serve } = require('./site');
-const { runSuite } = require('./checks');
+const { runSuite, runShortLandscape } = require('./checks');
+const { runTelemetrySuite } = require('./telemetry');
 
 async function main() {
   let exe;
@@ -32,7 +33,15 @@ async function main() {
     console.log(`browser: ${exe}`);
     console.log(`site: ${server.baseUrl} (built into a temporary folder)`);
     browser = await launchBrowser(exe);
-    results = await runSuite({ cdp: browser.cdp, baseUrl: server.baseUrl, packFiles });
+    // Each check is printed as soon as it finishes, so a slow or stuck check shows up while the run is going.
+    const onResult = r => console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.name} (${r.ms} ms)${r.detail ? ': ' + r.detail : ''}`);
+    results = await runSuite({ cdp: browser.cdp, baseUrl: server.baseUrl, packFiles, onResult });
+    // runShortLandscape returns its result rather than calling onResult, so print it here too.
+    const landscape = await runShortLandscape({ cdp: browser.cdp, baseUrl: server.baseUrl });
+    onResult(landscape);
+    results.push(landscape);
+    // Builds its own two copies (with and without a collector) and a fake collector. See tests/e2e/telemetry.js.
+    results = results.concat(await runTelemetrySuite({ cdp: browser.cdp, onResult }));
   } catch (err) {
     console.error(`setup failed: ${err.message}`);
     return 2;
@@ -42,12 +51,8 @@ async function main() {
     if (site) fs.rmSync(site.dir, { recursive: true, force: true });
   }
 
-  let failed = 0;
-  for (const r of results) {
-    if (!r.ok) failed += 1;
-    const status = r.ok ? 'PASS' : 'FAIL';
-    console.log(`${status}  ${r.name} (${r.ms} ms)${r.detail ? ': ' + r.detail : ''}`);
-  }
+  // Every check was printed as it finished (with its detail), so only the count is printed here.
+  const failed = results.filter(r => !r.ok).length;
   console.log(`${results.length - failed} of ${results.length} checks passed`);
   return failed ? 1 : 0;
 }

@@ -1,0 +1,33 @@
+name: Monitoring alert
+
+# Reads the collector's last 24 hours every hour. The run fails when the error count or a p99 timing passes its
+# limit (monitoring/alert.mjs), and GitHub then notifies the account that owns this schedule. When TELEMETRY_URL is
+# not set, the run succeeds and checks nothing. See docs/monitoring-service.md.
+
+on:
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  alert:
+    # Only main runs this, so the token is never handed to a run on another branch (manual runs included).
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      TELEMETRY_URL: ${{ vars.TELEMETRY_URL }}
+      MONITOR_TOKEN: ${{ secrets.MONITOR_TOKEN }}
+      MAX_ERRORS_24H: ${{ vars.MAX_ERRORS_24H }}
+      MAX_P99_MS: ${{ vars.MAX_P99_MS }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # Node is preinstalled on ubuntu-latest. The script uses only Node built-ins.
+      - name: Check the collector
+        run: node monitoring/alert.mjs

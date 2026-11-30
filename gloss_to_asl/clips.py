@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Union
@@ -11,9 +12,30 @@ WLASL_DIR = DATASETS_DIR / "wlasl"
 INDEX_FILENAME = "index.json"
 INDEX_VERSION = 1
 
+# Gloss names and clip ids come from upstream data and become file names. Only these forms are accepted:
+# letters, digits, space, hyphen and apostrophe for a gloss (the WLASL and Signbank forms), and letters,
+# digits, underscore and hyphen for an id. No dots or slashes, so "..", "/" and "\" cannot appear.
+SAFE_GLOSS = re.compile(r"[A-Za-z0-9' -]+")
+SAFE_ID = re.compile(r"[A-Za-z0-9_-]+")
+
 
 class ClipIndexError(RuntimeError):
     pass
+
+
+def is_safe_name(value: object, pattern: "re.Pattern[str]") -> bool:
+    return isinstance(value, str) and pattern.fullmatch(value) is not None
+
+
+def child_path(base: Path, *parts: str) -> Path:
+    """base / parts. Refuses empty parts, dot names and separators, and any result outside base after resolving."""
+    for part in parts:
+        if not part or part in (".", "..") or "/" in part or "\\" in part:
+            raise ValueError(f"unsafe path part {part!r}")
+    path = base.joinpath(*parts)
+    if not path.resolve().is_relative_to(base.resolve()):
+        raise ValueError(f"{path} is outside {base}")
+    return path
 
 
 @dataclass(frozen=True)

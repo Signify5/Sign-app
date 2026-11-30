@@ -7,7 +7,7 @@ import cv2
 import numpy as np
 
 from gloss_to_asl.motion import FPS, HANDS, Motion
-from gloss_to_asl.netretry import download
+from gloss_to_asl.pins import HAND_LANDMARKER_SHA256, POSE_LANDMARKER_LITE_SHA256, download_pinned
 
 HAND_MODEL_URL = (
     "https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
@@ -33,16 +33,22 @@ class AnimateError(RuntimeError):
     pass
 
 
-def _ensure(path: Path, url: str) -> Path:
-    if path.is_file() and path.stat().st_size > 0:
-        return path
-    download(url, path)
-    return path
+def _ensure(path: Path, url: str, sha256: str) -> Path:
+    # Returns only a file whose SHA-256 matches; a bad or partial copy is removed and downloaded again.
+    return download_pinned(url, path, sha256, path.name)
 
 
 def ensure_models() -> None:
-    _ensure(HAND_MODEL_PATH, HAND_MODEL_URL)
-    _ensure(POSE_MODEL_PATH, POSE_MODEL_URL)
+    _hand_model()
+    _pose_model()
+
+
+def _hand_model() -> str:
+    return str(_ensure(HAND_MODEL_PATH, HAND_MODEL_URL, HAND_LANDMARKER_SHA256))
+
+
+def _pose_model() -> str:
+    return str(_ensure(POSE_MODEL_PATH, POSE_MODEL_URL, POSE_LANDMARKER_LITE_SHA256))
 
 
 def _read_frames(path: Path, start_ms: int, end_ms: Optional[int]) -> Tuple[List[np.ndarray], float]:
@@ -77,7 +83,7 @@ def body_frame(frames: List[np.ndarray]) -> Tuple[np.ndarray, float]:
     from mediapipe.tasks.python import vision
 
     landmarker = vision.PoseLandmarker.create_from_options(vision.PoseLandmarkerOptions(
-        base_options=mp_python.BaseOptions(model_asset_path=str(_ensure(POSE_MODEL_PATH, POSE_MODEL_URL))),
+        base_options=mp_python.BaseOptions(model_asset_path=_pose_model()),
         running_mode=vision.RunningMode.IMAGE,
     ))
     h, w = frames[0].shape[:2]
@@ -106,7 +112,7 @@ def track_hands(frames: List[np.ndarray], fps: float) -> Tuple[List[Dict[str, np
 
     h, w = frames[0].shape[:2]
     landmarker = vision.HandLandmarker.create_from_options(vision.HandLandmarkerOptions(
-        base_options=mp_python.BaseOptions(model_asset_path=str(_ensure(HAND_MODEL_PATH, HAND_MODEL_URL))),
+        base_options=mp_python.BaseOptions(model_asset_path=_hand_model()),
         running_mode=vision.RunningMode.VIDEO,
         num_hands=2,
         min_hand_detection_confidence=0.3,
@@ -114,7 +120,7 @@ def track_hands(frames: List[np.ndarray], fps: float) -> Tuple[List[Dict[str, np
         min_tracking_confidence=0.3,
     ))
     pose = vision.PoseLandmarker.create_from_options(vision.PoseLandmarkerOptions(
-        base_options=mp_python.BaseOptions(model_asset_path=str(_ensure(POSE_MODEL_PATH, POSE_MODEL_URL))),
+        base_options=mp_python.BaseOptions(model_asset_path=_pose_model()),
         running_mode=vision.RunningMode.VIDEO,
     ))
     tracks: List[Dict[str, np.ndarray]] = []
@@ -202,7 +208,7 @@ def arm_track(in_path: Union[Path, str], start_ms: int = 0, end_ms: Optional[int
     origin, unit = body_frame(frames)
     h, w = frames[0].shape[:2]
     pose = vision.PoseLandmarker.create_from_options(vision.PoseLandmarkerOptions(
-        base_options=mp_python.BaseOptions(model_asset_path=str(_ensure(POSE_MODEL_PATH, POSE_MODEL_URL))),
+        base_options=mp_python.BaseOptions(model_asset_path=_pose_model()),
         running_mode=vision.RunningMode.VIDEO,
     ))
     out = np.full((len(frames), len(HANDS), 2), np.nan, np.float32)

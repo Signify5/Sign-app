@@ -1,0 +1,39 @@
+name: Staging
+
+# Tests the staging branch, then starts Deploy GitHub Pages on main with this commit as the staging build.
+# This workflow does not deploy to GitHub Pages itself: the github-pages environment only accepts deploys
+# from main. The publish job holds only the permission it needs to start a workflow run. See docs/staging.md.
+
+on:
+  push:
+    branches: [staging]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: staging-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    uses: ./.github/workflows/tests.yml
+    permissions:
+      contents: read
+
+  publish:
+    needs: test
+    if: github.ref == 'refs/heads/staging'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      # No checkout: the dispatch needs only the commit SHA. The workflow file it runs is the one on main.
+      - name: Start the deploy on main with this staging commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          STAGING_SHA: ${{ github.sha }}
+        run: gh workflow run deploy-pages.yml --repo "$REPO" --ref main -f staging_sha="$STAGING_SHA"

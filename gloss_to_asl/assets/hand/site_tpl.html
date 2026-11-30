@@ -18,6 +18,7 @@
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"Signify","url":"https://signify5.github.io/Sign-app/","applicationCategory":"EducationalApplication","operatingSystem":"Any","inLanguage":"en"}</script>
+/*TELEMETRY*/
 <style>
 :root{
   --bg:#F5F7F8;--surface:#FFFFFF;--ink:#14202B;--ink-2:#4E5B68;--mute:#66727F;--rule:#DCE2E7;--accent:#2F5BD3;
@@ -92,43 +93,83 @@ p{margin:0}
 .views legend{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 .views label{position:relative;display:block}
 .views input{position:absolute;opacity:0;inset:0;margin:0;cursor:pointer}
-.views span{display:block;padding:9px 12px;font:12px/1 var(--mono);color:var(--plate-ink);border-radius:3px}
+.views span{display:flex;align-items:center;min-height:44px;padding:0 12px;font:12px/1 var(--mono);color:var(--plate-ink);border-radius:3px}
 .views input:checked+span{background:var(--dot);color:var(--plate)}
 .views input:focus-visible+span{outline:2px solid var(--dot);outline-offset:1px}
 #tones{position:absolute;top:12px;right:12px;display:flex;gap:8px}
 #tones .tone{width:28px;height:28px;padding:0;border-radius:50%;border:1px solid rgba(255,255,255,.25)}
 #tones .tone:focus-visible,#replay:focus-visible,#reload:focus-visible{outline-color:var(--dot)}
-#zoom{position:absolute;right:12px;top:52px;height:36px;padding:0 12px;background:transparent;border:1px solid var(--plate-line);border-radius:4px;color:var(--plate-ink);font-size:13px}
+#zoom{position:absolute;right:12px;top:68px;height:44px;padding:0 12px;background:transparent;border:1px solid var(--plate-line);border-radius:4px;color:var(--plate-ink);font-size:13px}
 #zoom:hover{border-color:var(--plate-ink)}
 #zoom[aria-pressed=true]{background:var(--dot);color:var(--plate);border-color:var(--dot)}
 #zoom:focus-visible{outline:2px solid var(--dot);outline-offset:2px}
-#style{position:absolute;right:12px;top:92px;height:36px;padding:0 12px;background:transparent;border:1px solid var(--plate-line);border-radius:4px;color:var(--plate-ink);font-size:13px}
+#style{position:absolute;right:12px;top:120px;height:44px;padding:0 12px;background:transparent;border:1px solid var(--plate-line);border-radius:4px;color:var(--plate-ink);font-size:13px}
 #style:hover{border-color:var(--plate-ink)}
 #style[aria-pressed=true]{background:var(--dot);color:var(--plate);border-color:var(--dot)}
 #style:focus-visible{outline:2px solid var(--dot);outline-offset:2px}
-#replay{position:absolute;right:12px;bottom:12px;height:40px;padding:0 16px;background:transparent;border:1px solid var(--plate-line);border-radius:4px;color:var(--plate-ink);font-size:14px}
+#replay{position:absolute;right:12px;bottom:12px;height:44px;padding:0 16px;background:transparent;border:1px solid var(--plate-line);border-radius:4px;color:var(--plate-ink);font-size:14px}
 #replay:hover{border-color:var(--plate-ink)}
 .app:not([data-state="ready"]) :is(.views,#tones,#replay,#zoom,#style){visibility:hidden}
 
 #loader{position:absolute;left:24px;right:24px;top:50%;transform:translateY(-50%);max-width:380px;padding:16px;background:var(--plate);border-radius:4px;color:var(--plate-ink);transition:opacity .2s ease-out}
 @media (min-width:960px){#loader{left:48px}}
 #loader[hidden]{display:none}
-@media (max-width:959px){#tones{top:auto;bottom:12px;left:12px;right:auto}#zoom{top:12px}#style{top:52px}}
+@media (max-width:959px){#tones{top:auto;bottom:12px;left:12px;right:auto}#zoom{top:12px}#style{top:64px}}
+/* Landscape phones up to 500 px high (tested at 740 x 360): a shorter signer plate and tighter spacing above the
+   controls, so the text input and mic button sit on the first screen. */
+@media (max-width:959px) and (orientation:landscape) and (max-height:500px){#view{height:170px;min-height:0}.brand{padding:8px 16px}.controls{padding-top:10px}.input{gap:6px}}
 #loader h2{margin:0 0 14px;font-size:20px;font-weight:500;color:#fff}
 .track{height:3px;background:var(--plate-line);border-radius:2px;overflow:hidden}
 #ldBar{display:block;height:100%;background:var(--dot);transform-origin:left;transform:scaleX(.03);transition:transform .4s ease-out}
 #ldBar.wait{animation:creep 14s cubic-bezier(.1,.6,.3,1) forwards}
 @keyframes creep{to{transform:scaleX(.22)}}
 #msg{margin-top:12px;font:13px/1.5 var(--mono)}
-#reload{margin-top:16px;height:40px;padding:0 16px;background:var(--dot);border:0;border-radius:4px;color:var(--plate);font-weight:500}
+#reload{margin-top:16px;height:44px;padding:0 16px;background:var(--dot);border:0;border-radius:4px;color:var(--plate);font-weight:500}
 .app[data-state="ready"] #loader{opacity:0;pointer-events:none}
 .app[data-state="error"] .track{display:none}
 
 .parts{display:none}
+/* Age check, shown before the app can be used. Plain, like the rest of the page. */
+.gate{position:fixed;inset:0;z-index:20;display:flex;flex-direction:column;overflow:auto;background:var(--bg)}
+.gate[hidden],.gate [hidden]{display:none}
+.gate-brand{padding:14px 16px}
+.gate-brand b{font-size:19px;font-weight:600;letter-spacing:-.01em}
+.gate-main{width:min(380px,100%);margin:auto;padding:24px 16px 32px;display:flex;flex-direction:column;gap:14px}
+.gate h1{margin:0;font-size:24px;line-height:1.3;font-weight:600;letter-spacing:-.01em}
+.gate-form{display:flex;flex-direction:column;gap:10px}
+.gate label{font-size:14px;color:var(--ink-2)}
+.gate input{width:100%;height:44px;padding:0 12px;background:var(--surface);border:1px solid var(--ink-2);border-radius:4px;font-size:16px;color:var(--ink)}
+.gate input:focus-visible{outline:2px solid var(--accent);outline-offset:0;border-color:var(--accent)}
+.gate input[aria-invalid=true]{border-color:var(--live)}
+.gate button{height:44px;padding:0 16px;border:0;border-radius:4px;background:var(--accent);color:#fff;font-weight:500;font-size:16px}
+.gate button:hover{background:#2850BC}
+.gate-err{margin:0;min-height:1.5em;font-size:14px;color:var(--live)}
+.gate-note{margin:0;font-size:14px;color:var(--ink-2)}
+.gate-links,#gateBlock p{margin:0;font-size:15px;color:var(--ink-2)}
+#gateBlock p{margin-top:12px}
+.gate a{color:var(--accent)}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 </style></head><body>
+<section id="gate" class="gate" aria-labelledby="gateTitle" hidden>
+  <header class="gate-brand"><b>Signify</b></header>
+  <div class="gate-main">
+    <form id="ageForm" class="gate-form" novalidate>
+      <h1 id="gateTitle" tabindex="-1">How old are you?</h1>
+      <label for="age">Enter your age</label>
+      <input id="age" type="number" inputmode="numeric" min="0" max="120" step="1" autocomplete="off" aria-describedby="gateErr">
+      <p id="gateErr" class="gate-err" role="alert"></p>
+      <button type="submit">Continue</button>
+      <p class="gate-note">Your age is not saved or sent anywhere.</p>
+    </form>
+    <div id="gateBlock" hidden>
+      <h1 id="blockTitle" tabindex="-1">Signify is not available</h1>
+      <p>Signify is not available to you. This is remembered in your browser, so the app will not open here.</p>
+    </div>
+    <p class="gate-links"><a href="privacy.html">Privacy</a> and <a href="terms.html">terms of use</a></p>
+  </div>
+</section>
 <div class="app" id="app" data-state="loading">
-  <header class="brand"><b>Signify</b></header>
+  <header class="brand" id="brand" tabindex="-1"><b>Signify</b></header>
 
   <section id="view" aria-label="Signer">
     <div id="stage" role="img" aria-label="3D signer signing the ASL words"></div>
@@ -146,7 +187,7 @@ p{margin:0}
       <h2 id="ldTitle">Loading the hands</h2>
       <div class="track" aria-hidden="true"><i id="ldBar" class="wait"></i></div>
       <p id="msg">Downloading the hands and signs (about 5 MB)</p>
-      <button id="reload" type="button" hidden onclick="location.reload()">Reload the page</button>
+      <button id="reload" type="button" hidden>Reload the page</button>
     </div>
     <noscript>
       <style>
@@ -182,7 +223,8 @@ p{margin:0}
   <dl class="credits" aria-label="Credits">
     <dt>body</dt><dd><a href="https://www.makehumancommunity.org/" target="_blank" rel="noopener">MakeHuman</a> base mesh, skeleton, eyes and hair (by culturalibre), CC0. Shirt, eyebrows and eyelashes are generated.</dd>
     <dt>motion</dt><dd>Tracked from <a href="https://github.com/dxli94/WLASL" target="_blank" rel="noopener">WLASL</a> sign videos (Li et al., WACV 2020) and <a href="https://aslsignbank.com" target="_blank" rel="noopener">ASL Signbank</a> videos (CC BY-NC-SA 4.0), used for academic study.<span id="abcCredit" hidden> Letters are authored handshapes.</span></dd>
-    <dt>licenses</dt><dd>Code is GPL-3.0 (<a href="https://github.com/Signify5/Sign-app/blob/main/LICENSE" target="_blank" rel="noopener">LICENSE</a>). Sign data is for non-commercial, academic use only; see <a href="https://github.com/Signify5/Sign-app#licenses-and-data-read-before-sharing" target="_blank" rel="noopener">licenses and data</a>.</dd>
+    <dt>licenses</dt><dd>Code: all rights reserved, copyright 2026 Vedant Daga and the Signify contributors (<a href="https://github.com/Signify5/Sign-app/blob/main/LICENSE" target="_blank" rel="noopener">LICENSE</a>). Sign data is for non-commercial, academic use only; see <a href="https://github.com/Signify5/Sign-app#licenses-and-data-read-before-sharing" target="_blank" rel="noopener">licenses and data</a>.</dd>
+    <dt>contact</dt><dd>Vedant Daga, <a href="mailto:vedantdaga04@gmail.com">vedantdaga04@gmail.com</a></dd>
     <dt>policy</dt><dd><a href="privacy.html">Privacy</a> and <a href="terms.html">terms of use</a></dd>
     <dt>caution</dt><dd>/*CAUTION_TEXT*/</dd>
   </dl>
@@ -203,20 +245,58 @@ const norm=s=>glossWords(s);  /* same tokeniser as toGloss, so word counts and a
 const tidy=s=>{if(s===s.toUpperCase())s=s.toLowerCase();return s.charAt(0).toUpperCase()+s.slice(1);};
 
 const app=$('app'),bar=$('ldBar'),SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+/* Own usage and error reports. A no-op when the build has no TELEMETRY_URL (see telemetry.js). */
+const TEL=window.signifyTelemetry||{allow(){},event(){},timing(){},error(){},log(){}};
+let lastInputAt=0,firstSignShown=false;
+/* The reload button (shown only when loading failed). A listener, not an inline handler, so the page can use a strict CSP. */
+$('reload').addEventListener('click',()=>location.reload());
+/* Age check, before the app can be used. Under 13: blocked, and the block is remembered. 13 or over: only a pass
+   flag is kept. The age itself is read here and never stored or sent. Without storage, the answer lasts this page load. */
+const GATE_KEY='signify.access',gate=$('gate'),ageForm=$('ageForm'),ageIn=$('age'),gateErr=$('gateErr');
+let stored=null;try{stored=localStorage.getItem(GATE_KEY);}catch(_){}
+let gateState=stored==='pass'||stored==='blocked'?stored:'ask';
+function enableInputs(){$('text').disabled=false;$('say').querySelector('button').disabled=false;if(SR)$('mic').disabled=false;}
+function showGate(){
+  const blocked=gateState==='blocked';
+  gate.hidden=gateState==='pass';
+  app.inert=gateState!=='pass';
+  ageForm.hidden=blocked;$('gateBlock').hidden=!blocked;
+  if(gateState==='pass'){if(app.dataset.state==='ready')enableInputs();return;}
+  (blocked?$('blockTitle'):ageIn).focus();
+}
+ageForm.addEventListener('submit',e=>{
+  e.preventDefault();
+  const v=ageIn.value.trim();
+  if(!/^\d{1,3}$/.test(v)||+v>120){
+    gateErr.textContent='Enter your age as a whole number from 0 to 120.';ageIn.setAttribute('aria-invalid','true');ageIn.focus();return;}
+  const under=+v<13;
+  ageIn.value='';ageIn.removeAttribute('aria-invalid');gateErr.textContent='';
+  gateState=under?'blocked':'pass';
+  try{localStorage.setItem(GATE_KEY,gateState);}catch(_){}
+  if(gateState==='pass')TEL.allow();
+  showGate();
+  (gateState==='pass'?$('brand'):$('blockTitle')).focus();
+});
+showGate();
+if(gateState==='pass')TEL.allow();
 const progress=k=>{bar.classList.remove('wait');bar.style.transform='scaleX('+Math.max(k/4,.25)+')';};
 progress(1);
 document.addEventListener('loadstep',e=>progress(e.detail.k+1));
 function started(){if(app.dataset.state!=='loading')return;progress(4);
   setTimeout(()=>{if(app.dataset.state!=='loading')return;app.dataset.state='ready';$('ldTitle').textContent='Ready';
-    $('text').disabled=false;$('say').querySelector('button').disabled=false;if(SR)$('mic').disabled=false;
+    TEL.timing('time_to_ready',performance.now());TEL.log('info','player_ready');
+    if(gateState==='pass')enableInputs();
     setTimeout(()=>{$('loader').hidden=true;},300);},250);}
 document.addEventListener('playerready',started);
 if(window.player)started();
-document.addEventListener('playererror',()=>{app.dataset.state='error';$('ldTitle').textContent='The hands could not load';
+document.addEventListener('playererror',e=>{TEL.error('player_start_failed',e.detail);
+  app.dataset.state='error';$('ldTitle').textContent='The hands could not load';
   $('msg').textContent='Check your internet connection, then reload. The page needs Chrome, Edge, Firefox or Safari with WebGL.';
   $('reload').hidden=false;$('text').disabled=true;$('say').querySelector('button').disabled=true;$('mic').disabled=true;});
 /* Only the core signs failing stops the page. A missing later part just means some sentences cannot be signed. */
-document.addEventListener('signserror',({detail})=>{if(!detail.fatal)return;
+document.addEventListener('signpart',({detail})=>TEL.timing('sign_file_download',detail.ms,{part:detail.part}));
+document.addEventListener('signserror',({detail})=>{TEL.error('sign_file_failed',detail.message,{fatal:detail.fatal?1:0});
+  if(!detail.fatal)return;
   app.dataset.state='error';$('loader').hidden=false;$('ldTitle').textContent='The signs could not load';
   $('msg').textContent='Check your internet connection, then reload. The hands loaded, but no sentence can be signed without the signs.';
   $('reload').hidden=false;$('text').disabled=true;$('say').querySelector('button').disabled=true;$('mic').disabled=true;});
@@ -247,6 +327,10 @@ const status=$('status');
 const EMPTY_STATUS='Type a word or sentence to sign.';
 document.addEventListener('signed',({detail:{text,nlp,result,unsigned}})=>{
   if(unsigned)return; /* not signed (a sign is missing): the English and ASL lines keep the last signed sentence */
+  const words=Math.min(norm(text).length,50),signs=result&&result.items?result.items.length:0;
+  TEL.event('sentence_signed',{words,signs:Math.min(signs,200)});
+  if(lastInputAt){TEL.timing('sentence_to_sign',performance.now()-lastInputAt,{words});lastInputAt=0;}
+  if(signs&&!firstSignShown){firstSignShown=true;TEL.timing('first_sign_shown',performance.now());}
   const A=analyse(text,nlp||null);
   $('eng').innerHTML=english(tidy(text),A);
   [...$('words').children].forEach((sp,i)=>{const s=A.signs[i];if(!s)return;
@@ -270,7 +354,8 @@ window.fetchNlp=GLOSS_API?s=>{const t0=Date.now(),body=JSON.stringify({text:s,so
     try{const r=await fetch(GLOSS_API+'/analyze',{method:'POST',headers:{'content-type':'application/json'},body,signal:c.signal});
       if(!r.ok)throw httpError(r);return (await r.json()).words;}
     finally{clearTimeout(t);}};
-  return (async()=>{for(let i=1;;i++){try{return await once();}catch(e){if(e.fatal||i>=3||left()<=0)throw e;await sleep(Math.min(300*2**(i-1),left()));}}})();}:null;
+  const p=(async()=>{for(let i=1;;i++){try{return await once();}catch(e){if(e.fatal||i>=3||left()<=0)throw e;await sleep(Math.min(300*2**(i-1),left()));}}})();
+  p.catch(()=>TEL.log('warn','nlp_unavailable'));return p;}:null;
 /* The health ping only warms the service up, so after its retries a failure is ignored. */
 if(GLOSS_API)withRetry(()=>fetch(GLOSS_API+'/health',{signal:AbortSignal.timeout(4000)}).then(r=>{if(!r.ok)throw httpError(r);})).catch(()=>{});
 
@@ -278,6 +363,10 @@ const sp=$('speed'),spOut=$('speedOut');
 const showSpeed=()=>{const v=(+sp.value).toFixed(1);spOut.textContent=v+'x';sp.setAttribute('aria-valuetext',v+' times');};
 try{const v=localStorage.getItem('signify.speed');if(v&&+v>=0.5&&+v<=2.5)sp.value=v;}catch(_){}
 sp.addEventListener('input',()=>{showSpeed();try{localStorage.setItem('signify.speed',sp.value);}catch(_){}});
+sp.addEventListener('change',()=>TEL.event('speed_change',{speed:+sp.value}));
+/* The style button is wired by the player; this runs after it and reads the state it set (pressed = cartoon). */
+const styleBtn=$('style');
+if(styleBtn)styleBtn.addEventListener('click',()=>setTimeout(()=>TEL.event('style_change',{style:styleBtn.getAttribute('aria-pressed')==='true'?'toon':'real'}),0));
 showSpeed();sp.dispatchEvent(new Event('input'));
 
 const queue=[];let spoken=false,pending=false;
@@ -285,14 +374,14 @@ const busy=()=>{const p=window.player;return !p||!p.tl||!window.signText||pendin
 const next=()=>{spoken=true;pending=true;signText(queue.shift());};
 document.addEventListener('signed',()=>{pending=false;});
 setInterval(()=>{if(ready&&queue.length&&!busy())next();},100);
-const heard=s=>{s=s.trim();if(!s)return;voiced.add(s);queue.push(s);if(ready&&!busy())next();};
+const heard=s=>{s=s.trim();if(!s)return;voiced.add(s);lastInputAt=performance.now();queue.push(s);if(ready&&!busy())next();};
 $('say').addEventListener('submit',e=>{
   spoken=false;queue.length=0;
   if(!norm($('text').value).length){
     e.preventDefault();
     e.stopImmediatePropagation();
     status.textContent=EMPTY_STATUS;
-  }
+  }else lastInputAt=performance.now();
 },true);
 
 const mic=$('mic');
@@ -307,10 +396,12 @@ else{
       if(r.isFinal)heard(r[0].transcript);else live+=r[0].transcript;}
     if(live.trim())$('eng').innerHTML=`<span class="live">${esc(live.trim())}</span>`;};
   rec.onerror=e=>{
+    const known=['not-allowed','service-not-allowed','network','no-speech','audio-capture','aborted','language-not-supported'];
+    TEL.log('warn','speech_error',{code:known.includes(e.error)?e.error:'other'});
     if(e.error==='not-allowed'||e.error==='service-not-allowed'){setOn(false);status.textContent='The microphone is blocked. Allow it from the icon in the address bar, then press Start listening.';}
     else if(e.error==='network'){setOn(false);status.textContent='Speech recognition needs an internet connection. Check it and try again.';}};
   rec.onend=()=>{if(on)try{rec.start();}catch(_){}};
-  mic.onclick=()=>{if(on){setOn(false);rec.stop();}else{setOn(true);try{rec.start();}catch(_){}}};
+  mic.onclick=()=>{if(on){setOn(false);rec.stop();}else{setOn(true);TEL.event('mic_start');try{rec.start();}catch(_){}}};
 }
 
 const EDGES=[[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[0,17],[17,18],[18,19],[19,20]];

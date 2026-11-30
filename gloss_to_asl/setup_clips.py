@@ -9,32 +9,38 @@ from typing import Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 import requests
-import urllib3
 
 from gloss_to_asl.animate import ensure_models, extract_motion
-from gloss_to_asl.clips import CLIPS_DIR, INDEX_FILENAME, WLASL_DIR, Clip, ClipIndex
+from gloss_to_asl.clips import (
+    CLIPS_DIR, INDEX_FILENAME, SAFE_GLOSS, SAFE_ID, WLASL_DIR, Clip, ClipIndex, child_path, is_safe_name,
+)
 from gloss_to_asl.netretry import retry
+from gloss_to_asl.pins import WLASL_JSON_SHA256, IntegrityError, is_pinned, verify
 
-WLASL_JSON_URL = "https://raw.githubusercontent.com/dxli94/WLASL/master/start_kit/WLASL_v0.3.json"
+# Pinned to a commit, not master, so the bytes cannot change. WLASL_JSON_SHA256 is checked after every download.
+WLASL_JSON_URL = ("https://raw.githubusercontent.com/dxli94/WLASL/"
+                  "d697e87e5d2462286b6f4a9bb0912afc0b67c8c5/start_kit/WLASL_v0.3.json")
 WLASL_JSON_NAME = "WLASL_v0.3.json"
+
 LETTERS_MANIFEST = Path("letters_manifest.json")
 REPORT_NAME = "setup_report.json"
 
 SKIPPED_HOSTS = {"www.youtube.com", "youtube.com", "youtu.be", "m.youtube.com"}
 USER_AGENT = "Mozilla/5.0 (signify setup_clips)"
 
-INSECURE_HOSTS: set = set()
+# TLS certificates are always verified; there is no per-host bypass. The WLASL videos are not pinned: there are
+# about 21,000 of them on many hosts and the list carries no hashes. A bad video fails motion extraction and is
+# reported in the setup report. The metadata list, the models and ASL-LEX have SHA-256 pins (see pins.py).
 
 
 def _download(url: str, dest: Path) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(dest.suffix + ".part")
-    verify = urlparse(url).netloc.lower() not in INSECURE_HOSTS
 
     def once() -> None:
         # 30 s timeout per socket read; transient failures are retried with backoff (see netretry).
         with requests.get(
-            url, stream=True, timeout=30, headers={"User-Agent": USER_AGENT}, verify=verify
+            url, stream=True, timeout=30, headers={"User-Agent": USER_AGENT}, verify=True
         ) as resp:
             resp.raise_for_status()
             with open(tmp, "wb") as fh:
@@ -46,6 +52,16 @@ def _download(url: str, dest: Path) -> None:
 
     retry(once, f"download {url}")
     tmp.replace(dest)
+
+
+def ensure_wlasl_metadata(meta_path: Path) -> None:
+    """Keeps a copy of the WLASL list only if it matches its pin; otherwise downloads it again."""
+    if is_pinned(meta_path, WLASL_JSON_SHA256):
+        return
+    meta_path.unlink(missing_ok=True)
+    print(f"[wlasl] downloading metadata {WLASL_JSON_URL} ...")
+    _download(WLASL_JSON_URL, meta_path)
+    verify(meta_path, WLASL_JSON_SHA256, "WLASL metadata")
 
 
 def _fetch_one(task: dict, clips_dir: Path) -> dict:
@@ -93,6 +109,9 @@ def select_candidates(wlasl: list, max_glosses: Optional[int],
     per_gloss, skipped = [], []
     for entry in wlasl[:max_glosses]:
         gloss = entry["gloss"]
+        if not is_safe_name(gloss, SAFE_GLOSS):
+            skipped.append({"gloss": gloss, "url": "", "reason": "unsafe gloss name"})
+            continue
         candidates = []
         for inst in entry["instances"]:
             parsed = urlparse(inst["url"])
@@ -102,14 +121,18 @@ def select_candidates(wlasl: list, max_glosses: Optional[int],
             if not parsed.path.lower().endswith((".mp4", ".webm", ".mov")):
                 skipped.append({"gloss": gloss, "url": inst["url"], "reason": "not a video file"})
                 continue
+            video_id = str(inst["video_id"])
+            if not is_safe_name(video_id, SAFE_ID):
+                skipped.append({"gloss": gloss, "url": inst["url"], "reason": "unsafe video id"})
+                continue
             fps = inst.get("fps") or 25
             frame_start, frame_end = inst.get("frame_start", 1), inst.get("frame_end", -1)
             candidates.append({
                 "gloss": gloss,
                 "url": inst["url"],
-                "video": str(wlasl_dir / gloss / f"{inst['video_id']}.mp4"),
-                "motion_path": f"motion/{gloss}/{inst['video_id']}.npz",
-                "clip_id": f"wlasl-{inst['video_id']}",
+                "video": str(child_path(wlasl_dir, gloss, f"{video_id}.mp4")),
+                "motion_path": f"motion/{gloss}/{video_id}.npz",
+                "clip_id": f"wlasl-{video_id}",
                 "signer_id": inst.get("signer_id"),
                 "start_ms": int(max(frame_start - 1, 0) / fps * 1000),
                 "end_ms": None if frame_end is None or frame_end < 0 else int(frame_end / fps * 1000),
@@ -150,7 +173,7 @@ def fetch_letters(clips_dir: Path, manifest: Path) -> Tuple[Dict[str, Clip], Lis
     return letters, failures
 
 
-def main(argv: Optional[List[str]] = None) -> None:
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="Download WLASL clips, extract hand motion, build clips/index.json")
     ap.add_argument("--clips-dir", type=Path, default=CLIPS_DIR)
     ap.add_argument("--wlasl-dir", type=Path, default=WLASL_DIR, help="where the WLASL videos and list are kept")
@@ -158,24 +181,23 @@ def main(argv: Optional[List[str]] = None) -> None:
                     help="first N WLASL glosses (file is ordered by frequency; 0 = all)")
     ap.add_argument("--max-per-gloss", type=int, default=3, help="signings kept per gloss")
     ap.add_argument("--workers", type=int, default=4)
-    ap.add_argument("--insecure-host", action="append", default=[], metavar="HOST",
-                    help="skip TLS verification for this host only (e.g. aslsignbank.haskins.yale.edu, "
-                         "whose server sends an incomplete certificate chain)")
     ap.add_argument("--letters-manifest", type=Path, default=LETTERS_MANIFEST,
                     help="optional JSON {letter: url} of fingerspelling clips (e.g. from ASL Signbank)")
-    args = ap.parse_args(argv)
+    return ap
 
-    INSECURE_HOSTS.update(h.lower() for h in args.insecure_host)
-    if INSECURE_HOSTS:
-        urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
+def main(argv: Optional[List[str]] = None) -> None:
+    args = build_parser().parse_args(argv)
+
     clips_dir: Path = args.clips_dir
     clips_dir.mkdir(parents=True, exist_ok=True)
     ensure_models()
 
     meta_path = args.wlasl_dir / WLASL_JSON_NAME
-    if not meta_path.is_file():
-        print(f"[wlasl] downloading metadata {WLASL_JSON_URL} ...")
-        _download(WLASL_JSON_URL, meta_path)
+    try:
+        ensure_wlasl_metadata(meta_path)
+    except IntegrityError as exc:
+        sys.exit(str(exc))
     wlasl = json.loads(meta_path.read_text(encoding="utf-8"))
 
     per_gloss, skipped = select_candidates(wlasl, args.max_glosses or None, args.wlasl_dir)

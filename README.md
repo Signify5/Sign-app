@@ -9,7 +9,7 @@ Speak English, see it signed in ASL by 3D hands.
 - Live transcript
 - Automatic sentence detection
 - Start, pause, resume, and clear controls
-- Export audio and transcript
+- Export the transcript, and the audio too if you turned on recording (off by default)
 
 ### English to ASL
 - ASL word order (gloss)
@@ -115,7 +115,7 @@ signify/
 ├── venv/                    # Python virtual environment, created by setup.py, not in the repo
 │
 ├── speech_to_text/          # Step 1: microphone to English text
-│   ├── audio.py             # Records the microphone in small chunks, saves a WAV copy
+│   ├── audio.py             # Reads the microphone in small chunks; saves a WAV copy only if recording is on
 │   ├── vad.py               # Silero voice detection: speech or silence?
 │   ├── engine.py            # Vosk speech recognition (offline)
 │   ├── session.py           # Runs step 1: partial text, sentence endings, pause, export
@@ -158,9 +158,12 @@ signify/
 │   ├── workflows/
 │   │   ├── deploy-pages.yml     # Tests, then builds web/ and deploys it to GitHub Pages on every push to main
 │   │   ├── site-health.yml      # Checks the live site every 30 minutes
+│   │   ├── monitoring-alert.yml # Hourly check of the usage and error collector (does nothing without TELEMETRY_URL)
 │   │   └── secret-scan.yml      # Scans the full git history for secrets
 │   ├── scripts/site_check.py    # Health check used by site-health.yml (also run by hand)
 │   └── dependabot.yml           # Weekly dependency update pull requests
+│
+├── monitoring/              # Optional usage and error collector: Cloudflare Worker + D1 (see docs/monitoring-service.md)
 │
 ├── docs/                    # Operations: rollback, monitoring, incidents, costs, analytics, dependency audit
 │
@@ -229,6 +232,15 @@ venv/bin/python main.py
 
 Press record, speak, and the 3D hands sign what you said.
 
+### Microphone audio is not saved unless you turn recording on
+
+The desktop app does not keep a copy of what you say by default. The transcript and the signing work either way.
+
+- To save the microphone audio, tick **Save microphone audio to a WAV file** before you press Start. The box is locked while a session runs.
+- While audio is being written, a red **REC** line shows the file name. Pausing stops the writing, and so does Stop.
+- Recordings go to `recordings/` in the project folder, one WAV file per session. The folder is not in the repo, and you can delete its files at any time.
+- Export always saves the transcript (`.txt` and `.json`). It copies the WAV too, but only if one was recorded.
+
 ## Troubleshooting
 
 **`'python' is not recognized` (Windows)**
@@ -296,11 +308,11 @@ Use Chrome or Edge, and allow microphone access when the browser asks. Typing a 
 - The 3D hands need an internet connection to load.
 - The website's mic button sends audio to Google or Microsoft for recognition.
 - Tested only on Windows.
-- The code is GPL-3.0 (see `LICENSE`), but because of the WLASL data license, Signify's sign data is for non-commercial and academic use only.
+- The code is all rights reserved (see `LICENSE`). Copies released under GPL-3.0 before that keep GPL-3.0. Because of the WLASL and ASL Signbank data licenses, Signify's sign data is for non-commercial and academic use only.
 
 ## The website
 
-Setup also builds a website in `web/`: a mic page with the 3D signer, plus the privacy and terms pages. The signer opens in the cartoon style, and the "Style" button in the corner switches to the realistic one.
+Setup also builds a website in `web/`: a mic page with the 3D signer, plus the privacy and terms pages. The site asks each visitor's age before the app opens. Visitors under 13 are blocked, and that is remembered in the browser; the age itself is not saved. The signer opens in the cartoon style, and the "Style" button in the corner switches to the realistic one.
 
 To try it on your computer:
 
@@ -315,7 +327,7 @@ Then open http://localhost:8000 in **Chrome or Edge**.
 
 ### Hosting
 
-The site is hosted on GitHub Pages and redeploys by itself every time something is pushed to `main`. It is public, with no password. Pages serves HTTPS, so the mic works.
+The site is hosted on GitHub Pages and redeploys by itself every time something is pushed to `main`. It is public, with no password. Pages serves HTTPS, so the mic works. A pushed `staging` branch is published as a noindex test copy at `/Sign-app/staging/`; see `docs/staging.md`.
 
 To host your own copy:
 
@@ -332,12 +344,14 @@ The workflow runs `python -m gloss_to_asl.library --from-pack --web web`, which 
 - [Rollback](docs/rollback.md): how to put back the last good version.
 - [Incidents](docs/incidents.md): the postmortem process and template.
 - [Running cost](docs/running-cost.md): GitHub's published limits and the measured data for one visit.
-- [Analytics](docs/analytics.md): there is none today. The owner still has to decide.
+- [Analytics](docs/analytics.md): off by default. When the repository variable `TELEMETRY_URL` is set, the site sends its own usage and error reports, after the age check, to the owner's collector.
+- [Usage and error collector](docs/monitoring-service.md): the owner's setup steps for the Cloudflare Worker and D1 collector in `monitoring/`, the dashboard, and the hourly alert. Nothing is deployed by the code alone.
 - [Dependency audit](docs/dependency-audit.md): the last OSV check and what it changed.
 - **Secret scanning:** the `Secret scan` workflow runs gitleaks on the full git history on every push and pull request.
 
 ## Licenses and data: read before sharing
 
+- **Code:** all rights reserved, copyright 2026 Vedant Daga and the Signify contributors. No one may use, copy, modify or distribute the code without permission (see `LICENSE`). Copies released under GPL-3.0 before this notice keep GPL-3.0. GitHub's terms still let people view the repository and fork it on GitHub.
 - **3D hands:** MakeHuman base mesh, skeleton and weights, CC0, free to use.
 - **Sign motion:** tracked by this project from WLASL sign videos.
   - WLASL is shared under the Computational Use of Data Agreement (C-UDA 1.0), which puts no limits on Results, meaning things made from the data that don't contain it.

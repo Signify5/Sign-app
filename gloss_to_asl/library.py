@@ -10,7 +10,9 @@ import re
 import shutil
 import webbrowser
 from html import escape
+from html.parser import HTMLParser
 from pathlib import Path
+from urllib.parse import urlsplit
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -32,6 +34,26 @@ PACK_PATH = Path(__file__).resolve().parent / "assets" / "signs.json.gz"
 SITE_URL = "https://signify5.github.io/Sign-app/"
 POLICY_UPDATED = "29 November 2026"
 ISSUES_URL = "https://github.com/Signify5/Sign-app/issues"
+CONTACT_EMAIL = "vedantdaga04@gmail.com"
+CONTACT_URL = f"mailto:{CONTACT_EMAIL}"
+# The staging copy is published at /Sign-app/staging/ (see docs/staging.md).
+STAGING_BASE = SITE_URL + "staging/"
+STAGING_TITLE = "STAGING - "
+ROBOTS_META = '<meta name="robots" content="noindex, nofollow">'
+STAGING_BANNER = ('<div id="stagingLabel" class="staging-label" role="status">'
+                  'STAGING: test copy of Signify, not the live site</div>')
+# The banner's look is a style block, not a style attribute: the page's Content-Security-Policy allows no style attributes.
+STAGING_CSS = (".staging-label{background:#B45309;color:#FFFFFF;font:600 13px/1.4 system-ui,sans-serif;"
+               "padding:6px 12px;text-align:center}")
+# Production and staging share one origin, so localStorage is shared. The staging copy uses its own key names.
+STAGING_KEYS = (
+    ("'signify.speed'", "'signify-staging.speed'"),
+    ("'signify-style'", "'signify-staging-style'"),
+    ("'signify.access'", "'signify-staging.access'"),
+    ("<code>signify.speed</code>", "<code>signify-staging.speed</code>"),
+    ("<code>signify-style</code>", "<code>signify-staging-style</code>"),
+    ("<code>signify.access</code>", "<code>signify-staging.access</code>"),
+)
 
 PRESETS = [
     "HELLO NICE MEET YOU",
@@ -217,9 +239,137 @@ def gloss_api_url() -> str:
     return os.environ.get("GLOSS_API", "").rstrip("/")
 
 
+TELEMETRY_JS = GLOSS_JS.with_name("telemetry.js")
+_TELEMETRY_URL = re.compile(
+    r"https://[A-Za-z0-9.-]+(?::\d{1,5})?(?:/[A-Za-z0-9._~-]+)*"
+    r"|http://(?:127\.0\.0\.1|localhost)(?::\d{1,5})?(?:/[A-Za-z0-9._~-]+)*")
+
+
+def telemetry_url() -> str:
+    """The collector address from TELEMETRY_URL. Empty means the website sends no reports and has no telemetry code."""
+    url = os.environ.get("TELEMETRY_URL", "").strip().rstrip("/")
+    if url and not _TELEMETRY_URL.fullmatch(url):
+        raise SystemExit("TELEMETRY_URL must be an https:// address, for example "
+                         "https://signify-telemetry.example.workers.dev (http is only accepted for 127.0.0.1 "
+                         "and localhost, for local tests)")
+    return url
+
+
+def telemetry_block(url: str) -> str:
+    """The inline script tags for the reports client. Empty when there is no collector."""
+    if not url:
+        return ""
+    js = TELEMETRY_JS.read_text(encoding="utf-8")
+    if "</script" in js.lower() or "<!--" in js:
+        raise ValueError("telemetry.js must not contain a script end tag or an HTML comment")
+    config = json.dumps({"url": url}, separators=(",", ":"))
+    return "<script>window.SIGNIFY_TELEMETRY=" + config + ";</script>\n<script>\n" + js + "</script>"
+
+
+def _insert_once(html: str, anchor: str, text: str) -> str:
+    if html.count(anchor) < 1:
+        raise ValueError(f"staging build: anchor {anchor!r} not found in page")
+    return html.replace(anchor, anchor + text, 1)
+
+
+def staging_html(html: str) -> str:
+    """Turns a built page into its staging copy: noindex, a visible STAGING label, staging URLs and storage keys."""
+    html = html.replace(SITE_URL, STAGING_BASE)
+    for old, new in STAGING_KEYS:
+        html = html.replace(old, new)
+    html = _insert_once(html, '<meta charset="utf-8">', ROBOTS_META)
+    html = _insert_once(html, "<title>", STAGING_TITLE)
+    html = _insert_once(html, "<body>", STAGING_BANNER)
+    if html.count("</head>") != 1:
+        raise ValueError("staging build: expected exactly one </head> in the page")
+    return html.replace("</head>", f"<style>{STAGING_CSS}</style></head>", 1)
+
+
+# Content-Security-Policy for every built page. GitHub Pages cannot send headers, so the policy is a <meta> tag.
+# Inline <script> and <style> blocks are allowed by hash (no 'unsafe-inline'). A <meta> policy ignores frame-ancestors,
+# report-uri and sandbox, so those are not set here; docs/pentest.md records what that leaves open.
+CDN_ORIGIN = "https://cdn.jsdelivr.net"
+FONTS_CSS_ORIGIN = "https://fonts.googleapis.com"
+FONTS_FILE_ORIGIN = "https://fonts.gstatic.com"
+
+
+class _InlineBlocks(HTMLParser):
+    """The inline <script> and <style> blocks with no attributes, with their exact text (as a browser sees it)."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=False)
+        self.scripts: List[str] = []
+        self.styles: List[str] = []
+        self._tag: Optional[str] = None
+        self._text: List[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("script", "style") and not attrs and self._tag is None:
+            self._tag = tag
+            self._text = []
+
+    def handle_data(self, data):
+        if self._tag is not None:
+            self._text.append(data)
+
+    def handle_endtag(self, tag):
+        if self._tag is not None and tag == self._tag:
+            (self.scripts if tag == "script" else self.styles).append("".join(self._text))
+            self._tag = None
+
+
+def _hash_source(text: str) -> str:
+    digest = hashlib.sha256(text.encode("utf-8")).digest()
+    return "'sha256-" + base64.b64encode(digest).decode("ascii") + "'"
+
+
+def _unique(items) -> List[str]:
+    return list(dict.fromkeys(items))
+
+
+def origin_of(url: str) -> str:
+    """scheme://host[:port] of an address, for a connect-src entry."""
+    parts = urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc}"
+
+
+def content_security_policy(html: str, connect: Optional[Sequence[str]] = None) -> str:
+    """The policy for one page. connect: the origins the page may call (None: the page makes no requests)."""
+    parser = _InlineBlocks()
+    parser.feed(html)
+    parser.close()
+    scripts = _unique(_hash_source(t) for t in parser.scripts)
+    styles = _unique(_hash_source(t) for t in parser.styles)
+    # A page with no script (the legal pages, the 404 page) gets no script source at all, not even the CDN.
+    script_src = " ".join([*scripts, CDN_ORIGIN]) if scripts else "'none'"
+    connect_src = "'none'" if connect is None else " ".join(["'self'", *_unique(connect)])
+    directives = [
+        "default-src 'none'",
+        "script-src " + script_src,
+        "style-src " + " ".join([*styles, FONTS_CSS_ORIGIN]),
+        f"font-src {FONTS_FILE_ORIGIN}",
+        "img-src 'self' data:",
+        f"connect-src {connect_src}",
+        "base-uri 'none'",
+        "form-action 'none'",
+        "object-src 'none'",
+    ]
+    return "; ".join(directives)
+
+
+def with_csp(html: str, connect: Optional[Sequence[str]] = None) -> str:
+    """Adds the Content-Security-Policy meta tag right after the charset tag (every built page has one)."""
+    meta = f'<meta http-equiv="Content-Security-Policy" content="{content_security_policy(html, connect)}">'
+    return _insert_once(html, '<meta charset="utf-8">', meta)
+
+
 def write_library(lib: dict, out: Path, rig: Rig, title: str = "ASL signs and alphabet",
-                  template: Path = TEMPLATE_PATH, nav: str = "", split: bool = False) -> Path:
-    gloss_api = gloss_api_url()
+                  template: Path = TEMPLATE_PATH, nav: str = "", split: bool = False,
+                  staging: bool = False, telemetry: str = "") -> Path:
+    # The staging copy never uses the translator service, so it sends nothing to it.
+    gloss_api = "" if staging else gloss_api_url()
+    # The staging copy never has the reports client, so it sends no reports either.
+    telemetry = "" if staging else telemetry
     caution = ("Sentences you say or type are sent to the translator service to help improve the translator. "
                "Browser speech recognition may send microphone audio to your browser vendor."
                if gloss_api else
@@ -243,7 +393,12 @@ def write_library(lib: dict, out: Path, rig: Rig, title: str = "ASL signs and al
                 .replace("/*GLOSS*/", GLOSS_JS.read_text(encoding="utf-8"))
                 .replace("/*GLOSSAPI*/", json.dumps(gloss_api))
                 .replace("/*CAUTION_TEXT*/", caution)
-                .replace("/*LIBRARY*/", json.dumps(lib, separators=(",", ":"))))
+                .replace("/*LIBRARY*/", json.dumps(lib, separators=(",", ":")))
+                .replace("/*TELEMETRY*/", telemetry_block(telemetry)))
+    if staging:
+        html = staging_html(html)
+    # Last, so the hashes match the final page. The page may call only its own origin and the addresses built in.
+    html = with_csp(html, [origin_of(u) for u in (gloss_api, telemetry) if u])
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(html, encoding="utf-8")
@@ -298,7 +453,18 @@ def _legal_page(title: str, description: str, body: str, other: str) -> str:
             "</main></body></html>\n")
 
 
-def privacy_page(gloss_api: str) -> str:
+def on_load_exceptions(gloss_api: str, telemetry: str) -> str:
+    """What the page may contact on load, besides the sites listed above. Empty when nothing else is contacted."""
+    parts = []
+    if gloss_api:
+        parts.append("the translator service's health check, if this copy was built with one")
+    if telemetry:
+        parts.append("the usage-report collector, but only for a visitor who passed the age check on an earlier visit "
+                     "(its one page-view report is sent a few seconds after the page opens)")
+    return (" except " + ", and ".join(parts)) if parts else ""
+
+
+def privacy_page(gloss_api: str, telemetry: str = "") -> str:
     if gloss_api:
         url = escape(gloss_api)
         service = (
@@ -314,11 +480,54 @@ def privacy_page(gloss_api: str) -> str:
             "<h2>Translator service</h2>\n"
             "<p>This copy of the site was built without a translator service. Sentences are analyzed in your "
             "browser and are not sent to any translator service.</p>\n")
+    if telemetry:
+        url = escape(telemetry)
+        collector = ("<li><b>Signify's usage and error reports</b>: after you pass the age check, the page sends its "
+                     f"own reports to <code>{url}</code>. See <a href=\"#reports\">Usage and error reports</a> below.</li>\n")
+        measure = (
+            "<h2 id=\"reports\">Usage and error reports</h2>\n"
+            f"<p>This copy of the site sends its own usage and error reports to <code>{url}</code>. That collector runs on "
+            "Cloudflare Workers, with its database on Cloudflare D1. Cloudflare receives each request, including your IP "
+            "address, and may keep its own logs under its own policies. The collector does not store IP addresses.</p>\n"
+            "<p>Reports are sent only after you pass the age check. Nothing is sent if your browser has Do Not Track or "
+            "Global Privacy Control turned on. Before you pass, a few reports may wait in the page's memory. They are "
+            "sent after a pass, and dropped if you never pass.</p>\n"
+            "<p>The reports contain:</p>\n"
+            "<ul>\n"
+            "<li>page views of the app;</li>\n"
+            "<li>counts of sentences signed, with the number of words and signs in each. The words themselves are not sent;</li>\n"
+            "<li>when the microphone is started, and the new value when the style or the speed setting is changed;</li>\n"
+            "<li>timings: how long the page took to be ready, how long each sign file took to download, when the first "
+            "sign was shown, and how long a sentence took to be signed;</li>\n"
+            "<li>errors: the kind of error, the file and line where it happened, and a short message with web addresses "
+            "and quoted text removed;</li>\n"
+            "<li>short log entries with a code, for example that speech recognition reported a network error;</li>\n"
+            "<li>a random id for each page load. It is kept in the page's memory only, is not saved and is not linked to "
+            "any other visit.</li>\n"
+            "</ul>\n"
+            "<p>Never sent: the sentences you say or type, speech transcripts, your age, cookies, or any id that lasts "
+            "between visits.</p>\n"
+            "<p>Reports are kept for 30 days and then deleted by a scheduled job. Only the site owner can read them, "
+            "through a dashboard protected by a secret token.</p>\n")
+        keep = "<li>Usage and error reports: kept for 30 days, then deleted (see Usage and error reports).</li>\n"
+        no_analytics = ("<li>The site's code sets no cookies. It has no third-party analytics or advertising code. "
+                        "Its own usage and error reports are described under <a href=\"#reports\">Usage and error "
+                        "reports</a>.</li>\n")
+        cookies = ("<li>The site's code sets no cookies.</li>\n"
+                   "<li>The site has no third-party analytics or advertising code. Its own usage and error reports are "
+                   "described above.</li>\n")
+    else:
+        collector = measure = keep = ""
+        no_analytics = "<li>The site's code sets no cookies and includes no analytics or advertising code.</li>\n"
+        cookies = ("<li>The site's code sets no cookies.</li>\n"
+                   "<li>The site has no analytics or tracking code and no advertising code.</li>\n")
     body = (
         "<h2>The short version</h2>\n"
         "<ul>\n"
         "<li>Signify has no accounts, no sign-up and no login.</li>\n"
-        "<li>The site's code sets no cookies and includes no analytics or advertising code.</li>\n"
+        "<li>Before the app opens, the page asks your age. You type it yourself, it is not checked, and it is not saved "
+        "or sent anywhere. Signify is not available to anyone under 13 (see <a href=\"#children\">Age and children</a>).</li>\n"
+        + no_analytics +
         "<li>The site's code does not save what you say or type.</li>\n"
         "<li>The site loads a few outside services, listed below.</li>\n"
         "</ul>\n"
@@ -326,7 +535,8 @@ def privacy_page(gloss_api: str) -> str:
         "<p>When the page opens, your browser contacts GitHub Pages (the page and its sign data), "
         "fonts.googleapis.com and fonts.gstatic.com (Google Fonts), and cdn.jsdelivr.net (jsDelivr, for the 3D engine). "
         "Nothing else is contacted on load"
-        " except the translator service's health check, if this copy was built with one.</p>\n"
+        + on_load_exceptions(gloss_api, telemetry) +
+        ".</p>\n"
         "<h2>What leaves your device</h2>\n"
         "<ul>\n"
         "<li><b>GitHub Pages</b> hosts the site. Like any web host, GitHub receives the requests your browser "
@@ -339,46 +549,65 @@ def privacy_page(gloss_api: str) -> str:
         "<li><b>Browser speech recognition</b>: when you press Start listening, your browser's speech recognition "
         "hears your voice. The project README says this sends your voice to Google or Microsoft to turn it into "
         "text. The site's code does not record audio. What those companies keep is up to them.</li>\n"
+        + collector +
         "<li><b>Credit links</b> go to other sites only when you click them.</li>\n"
         "</ul>\n"
         + service +
         "<h2>What is stored in your browser</h2>\n"
-        "<p>The site saves two settings in your browser's local storage. It saves nothing else.</p>\n"
+        "<p>The site saves three items in your browser's local storage. It saves nothing else.</p>\n"
         "<ul>\n"
         "<li><code>signify.speed</code>: the signing speed slider, from 0.5 to 2.5. The page writes it each time "
         "it loads, using 1.5 unless you have moved the slider.</li>\n"
         "<li><code>signify-style</code>: whether the signer is shown as cartoon (<code>toon</code>) or realistic "
         "(<code>real</code>). It is set to <code>toon</code> on your first visit unless you choose realistic.</li>\n"
+        "<li><code>signify.access</code>: the result of the age check. It is <code>pass</code> if you entered 13 or "
+        "over, or <code>blocked</code> if you entered under 13. It never holds your age. Without it, the page asks "
+        "your age again.</li>\n"
         "</ul>\n"
         "<p>The site's code uses no other browser storage: no cookies, no session storage and no IndexedDB.</p>\n"
         "<p>The sentences you say or type are kept in memory only while the page is open. They are not written "
         "to storage.</p>\n"
+        + measure +
+        "<h2>The desktop app</h2>\n"
+        "<p>The desktop app runs on your own computer. It has no age check, and it sends no usage or error reports to this site. "
+        "It saves microphone audio to a WAV file only if you tick <b>Save microphone audio to a WAV file</b> before you press "
+        "Start. That box is off by default. Recordings go to the <code>recordings</code> folder in the project folder, and you "
+        "can delete them at any time.</p>\n"
         "<h2>How long data is kept</h2>\n"
         "<ul>\n"
         "<li>The default build has no server of its own that receives what you say or type.</li>\n"
-        "<li>Your two settings stay in your browser until you clear them (see below).</li>\n"
+        + keep +
+        "<li>Your settings and the age-check result stay in your browser until you clear them (see below).</li>\n"
         "<li>GitHub, Google, jsDelivr and your browser's speech service keep their own logs under their own "
         "policies. This page does not know how long they keep them.</li>\n"
         "</ul>\n"
         "<h2>Clearing stored settings</h2>\n"
-        "<p>Clear the site data for signify5.github.io in your browser settings, or delete the two keys above in "
-        "the browser's developer tools. The site has no button for this. Without them, the page uses its default "
-        "settings.</p>\n"
+        "<p>Clear the site data for signify5.github.io in your browser settings, or delete the three keys above "
+        "(<code>signify.speed</code>, <code>signify-style</code> and <code>signify.access</code>) in the browser's "
+        "developer tools. The site has no button for this. Without them, the page uses its default settings and asks "
+        "your age again.</p>\n"
         "<h2>Cookies, analytics and ads</h2>\n"
         "<ul>\n"
-        "<li>The site's code sets no cookies.</li>\n"
-        "<li>The site has no analytics or tracking code and no advertising code.</li>\n"
+        + cookies +
         "<li>The outside services above may set their own cookies or keep their own logs. This page cannot see "
         "those.</li>\n"
         "</ul>\n"
-        "<h2>Children</h2>\n"
-        "<p>The site's own code does not collect personal information. It does not ask for a name, email address, "
-        "age or other personal details, and it does not check age. The microphone button sends voice to the browser's speech recognition, as described above. A parent "
-        "or guardian who is concerned can leave the microphone button alone and clear the stored settings.</p>\n"
+        "<h2 id=\"children\">Age and children</h2>\n"
+        "<p>Signify is not available to anyone under 13. Before the app opens, the page asks each visitor to enter "
+        "their age. A visitor who enters under 13 is blocked: the app does not open and the page says it is not "
+        "available. That block is kept in your browser under <code>signify.access</code>, so the page does not ask "
+        "again until that item is cleared (see below). A visitor who enters 13 or over passes, and only the pass "
+        "result is kept under the same key. The age itself is not saved and is not sent anywhere.</p>\n"
+        "<p>The age is typed by the visitor and is not checked, so the check cannot confirm anyone's age. It is a limit on "
+        "what the website opens for, not proof of age. The desktop app has no age check.</p>\n"
+        "<p>The site's own code does not save or send personal information. It does not ask for a name, an email address "
+        "or other personal details. The age is used only to decide whether the app opens. The microphone button sends voice to the browser's speech recognition, as described "
+        "above. A parent or guardian who is concerned about the microphone can leave the microphone button alone.</p>\n"
         "<h2>Changes</h2>\n"
         f"<p>This page was last updated on {POLICY_UPDATED}. It changes when the site's code changes.</p>\n"
         "<h2>Contact</h2>\n"
-        f"<p>For questions about this page or the site, open an issue at <a href=\"{ISSUES_URL}\">{ISSUES_URL}</a>.</p>\n")
+        f"<p>For questions about this page or the site, email Vedant Daga at <a href=\"{CONTACT_URL}\">{CONTACT_EMAIL}</a>, "
+        f"or open an issue at <a href=\"{ISSUES_URL}\">{ISSUES_URL}</a>.</p>\n")
     return _legal_page("Privacy", "How the Signify website handles your data.", body,
                        "<a href=\"terms.html\">Terms of use</a>")
 
@@ -386,9 +615,14 @@ def privacy_page(gloss_api: str) -> str:
 def terms_page() -> str:
     body = (
         "<h2>Code</h2>\n"
-        "<p>The code is free software under the GNU General Public License version 3 (GPL-3.0). See "
-        "<a href=\"https://github.com/Signify5/Sign-app/blob/main/LICENSE\">LICENSE</a>. You may use, study, change "
-        "and share the code under that license.</p>\n"
+        "<p>Copyright 2026 Vedant Daga and the Signify contributors. All rights reserved. No one may use, copy, modify "
+        "or distribute the code without permission from the copyright holders. See "
+        "<a href=\"https://github.com/Signify5/Sign-app/blob/main/LICENSE\">LICENSE</a>. Copies that were released under "
+        "the GNU General Public License version 3 before this notice keep that license for those copies.</p>\n"
+        "<h2>Who may use Signify</h2>\n"
+        "<p>Signify is not available to anyone under 13. The page asks each visitor's age before the app opens. The "
+        "visitor types the age, and it is not checked, so this limit depends on the answer given. The privacy page explains "
+        "what is kept in the browser for this check. The desktop app has no age check.</p>\n"
         "<h2>Sign data</h2>\n"
         "<p>The signs are motion data tracked from WLASL and ASL Signbank sign videos. The 3D hands are MakeHuman "
         "models (CC0).</p>\n"
@@ -415,25 +649,34 @@ def terms_page() -> str:
         "</ul>\n"
         "<h2>No warranty</h2>\n"
         "<p>The website and its code are provided \"as is\", without warranty of any kind, to the extent the law "
-        "allows. Sections 15 and 16 of the GPL-3.0 license in LICENSE cover warranty and liability for the code. You "
-        "use the site at your own risk.</p>\n"
+        "allows. You use the site at your own risk.</p>\n"
         "<h2>Links to other sites</h2>\n"
         "<p>The credit links go to other websites with their own terms. Signify does not control them.</p>\n"
         "<h2>Changes</h2>\n"
         f"<p>This page was last updated on {POLICY_UPDATED}.</p>\n"
         "<h2>Contact</h2>\n"
-        f"<p>For questions, open an issue at <a href=\"{ISSUES_URL}\">{ISSUES_URL}</a>.</p>\n")
+        f"<p>For questions or permission requests, email Vedant Daga at <a href=\"{CONTACT_URL}\">{CONTACT_EMAIL}</a>, "
+        f"or open an issue at <a href=\"{ISSUES_URL}\">{ISSUES_URL}</a>.</p>\n")
     return _legal_page("Terms of use", "Terms for using the Signify website and its sign data.", body,
                        "<a href=\"privacy.html\">Privacy</a>")
 
 
-def write_web_extras(web: Path) -> List[Path]:
+def write_web_extras(web: Path, staging: bool = False) -> List[Path]:
     web.mkdir(parents=True, exist_ok=True)
     og_src = SITE_TEMPLATE.parent / "og.png"
     if not og_src.exists():
         raise FileNotFoundError(f"missing required asset: {og_src}")
     og_dst = web / "og.png"
     shutil.copy2(og_src, og_dst)
+
+    if staging:
+        # The staging copy has no sitemap and no 404 page: GitHub Pages serves the production 404 page for
+        # unknown paths, and the sitemap would list production URLs. The legal pages carry noindex and the label.
+        privacy = web / "privacy.html"
+        privacy.write_text(with_csp(staging_html(privacy_page(""))), encoding="utf-8")
+        terms = web / "terms.html"
+        terms.write_text(with_csp(staging_html(terms_page())), encoding="utf-8")
+        return [og_dst, privacy, terms]
 
     sitemap = web / "sitemap.xml"
     sitemap.write_text(
@@ -447,7 +690,7 @@ def write_web_extras(web: Path) -> List[Path]:
     )
 
     page_404 = web / "404.html"
-    page_404.write_text(
+    page_404.write_text(with_csp(
         "<!doctype html>\n"
         "<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n"
         "<title>Page not found - Signify</title>\n"
@@ -460,22 +703,26 @@ def write_web_extras(web: Path) -> List[Path]:
         "<h1>Page not found</h1>\n"
         "<p>The page you requested is not in this project path.</p>\n"
         "<p><a href=\"/Sign-app/\">Back to Signify</a></p>\n"
-        "</main></body></html>\n",
+        "</main></body></html>\n"),
         encoding="utf-8",
     )
 
     privacy = web / "privacy.html"
-    privacy.write_text(privacy_page(gloss_api_url()), encoding="utf-8")
+    privacy.write_text(with_csp(privacy_page(gloss_api_url(), telemetry_url())), encoding="utf-8")
     terms = web / "terms.html"
-    terms.write_text(terms_page(), encoding="utf-8")
+    terms.write_text(with_csp(terms_page()), encoding="utf-8")
     return [og_dst, sitemap, page_404, privacy, terms]
 
 
-def write_pages(lib: dict, rig: Rig, out: Path, web: Optional[Path] = None) -> List[Path]:
-    pages = [write_library(lib, out, rig)]
+def write_pages(lib: dict, rig: Rig, out: Path, web: Optional[Path] = None, staging: bool = False) -> List[Path]:
+    if staging and not web:
+        raise ValueError("a staging build needs a web folder")
+    # A staging build writes only the website: no standalone library.html.
+    pages = [] if staging else [write_library(lib, out, rig)]
     if web:
-        pages.append(write_library(lib, web / "index.html", rig, title="Signify", template=SITE_TEMPLATE, split=True))
-        pages.extend(write_web_extras(web))
+        pages.append(write_library(lib, web / "index.html", rig, title="Signify", template=SITE_TEMPLATE, split=True,
+                                   staging=staging, telemetry=telemetry_url()))
+        pages.extend(write_web_extras(web, staging))
     return pages
 
 
@@ -512,7 +759,14 @@ def main(argv: Optional[List[str]] = None) -> None:
     ap.add_argument("--keep-failed", action="store_true", help="also sign glosses that fail a serious sign check")
     ap.add_argument("--from-pack", action="store_true",
                     help=f"build from the signs kept in git ({PACK_PATH.name}) even when clips/ exists")
+    ap.add_argument("--staging", action="store_true",
+                    help="build the staging copy of the website (needs --web): noindex, a STAGING label, "
+                         "no sitemap, no translator service")
     args = ap.parse_args(argv)
+    if args.staging and not args.web:
+        ap.error("--staging needs --web")
+    if args.staging and gloss_api_url():
+        print("staging build: GLOSS_API is ignored, the staging copy calls no translator service")
 
     rig = Rig.load()
     try:
@@ -522,9 +776,9 @@ def main(argv: Optional[List[str]] = None) -> None:
     if index is None:
         lib = load_pack()
         print(f"using the {len(lib['signs'])} signs in {PACK_PATH.name}")
-        for page in write_pages(lib, rig, args.out, args.web):
+        for page in write_pages(lib, rig, args.out, args.web, args.staging):
             print(f"wrote {page} ({page.stat().st_size // 1024} KB)")
-        if args.open:
+        if args.open and not args.staging:
             webbrowser.open(args.out.resolve().as_uri())
         return
     glosses = vocabulary(index, args.keep_failed)
@@ -542,7 +796,7 @@ def main(argv: Optional[List[str]] = None) -> None:
     if not args.limit:
         pack = save_pack(lib)
         print(f"saved {pack} ({pack.stat().st_size // 1024} KB) -- commit it so others skip the download")
-    pages = write_pages(lib, rig, args.out, args.web)
+    pages = write_pages(lib, rig, args.out, args.web, args.staging)
     for page in pages:
         print(f"wrote {page} ({page.stat().st_size // 1024} KB)")
     if args.open:
