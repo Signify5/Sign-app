@@ -122,7 +122,16 @@ def trim_hand_span(hands: Mapping[str, np.ndarray], n: int) -> Tuple[int, int]:
 
 
 def _resample_linear(arr: np.ndarray, new_n: int) -> np.ndarray:
-    """Linear resample along axis 0. arr is (T, D)."""
+    """Linear resample along axis 0 by frame index (not wall-clock timestamps).
+
+    The trimmed hand span is treated as a uniform grid from index 0 .. T-1 and
+    lerped to `new_n` samples (`pos = linspace(0, T-1, new_n)`). When fps is
+    constant within a clip this is equivalent to duration-normalized time
+    resampling; clips of the same motion at 15 fps vs 30 fps therefore map to
+    nearly identical (SEQ_LEN, FEAT_DIM) windows. Variable intra-clip timestamps
+    are NOT modeled in sts_landmarks_v1 (changing that would bump NORM_VERSION
+    and invalidate golden vectors).
+    """
     n = arr.shape[0]
     if new_n < 1:
         raise NormalizeError("SEQ_LEN must be >= 1")

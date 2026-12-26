@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -93,7 +94,8 @@ def _limit_native_threads() -> None:
     except Exception:  # noqa: BLE001
         pass
     try:
-        import torch
+        # only if already loaded: importing CUDA torch costs gigabytes of commit per worker
+        torch = sys.modules["torch"]
 
         torch.set_num_threads(1)
         if hasattr(torch, "set_num_interop_threads"):
@@ -130,9 +132,11 @@ def _create_worker_landmarkers() -> None:
         ensure_models,
     )
 
+    from gloss_to_asl.pins import HAND_LANDMARKER_SHA256, POSE_LANDMARKER_LITE_SHA256
+
     ensure_models()
-    hand_path = str(_ensure(HAND_MODEL_PATH, HAND_MODEL_URL))
-    pose_path = str(_ensure(POSE_MODEL_PATH, POSE_MODEL_URL))
+    hand_path = str(_ensure(HAND_MODEL_PATH, HAND_MODEL_URL, HAND_LANDMARKER_SHA256))
+    pose_path = str(_ensure(POSE_MODEL_PATH, POSE_MODEL_URL, POSE_LANDMARKER_LITE_SHA256))
 
     if _WORKER_HAND is not None:
         try:
@@ -197,6 +201,58 @@ def load_cached_landmarks(clip: dict) -> Tuple[Dict[str, np.ndarray], Dict[str, 
     return hands, world, pose, float(motion.fps), str(motion_path.relative_to(ROOT).as_posix())
 
 
+def _read_frames_nvidia(path: Path, side: int):
+    """Decode and shrink on the NVIDIA GPU so the long side is at most `side` pixels."""
+    import cv2
+
+    cap = cv2.VideoCapture(str(path))
+    w, h, fps = int(cap.get(3)), int(cap.get(4)), cap.get(cv2.CAP_PROP_FPS) or 25.0
+    cap.release()
+    k = min(1.0, side / max(w, h, 1))
+    w, h = int(w * k) // 2 * 2, int(h * k) // 2 * 2
+    out = subprocess.run(
+        ["ffmpeg", "-v", "error", "-hwaccel", "cuda", "-hwaccel_output_format", "cuda",
+         "-i", str(path), "-vf", f"scale_cuda={w}:{h},hwdownload,format=nv12",
+         "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "bgr24", "-"],
+        capture_output=True, check=True,
+    ).stdout
+    return list(np.frombuffer(bytearray(out), np.uint8).reshape(-1, h, w, 3)), fps
+
+
+def _extract_motion_and_arms(video_path: Path, an):
+    """animate.extract_motion plus the arm_track wrist array, from one pass over the video."""
+    # Opt-in: LANDMARK_MAX_SIDE=1280 uses far less RAM, but landmarks differ slightly from full size.
+    side = int(os.environ.get("LANDMARK_MAX_SIDE", "0"))
+    frames = None
+    if side:
+        try:
+            frames, fps = _read_frames_nvidia(Path(video_path), side)
+        except (OSError, subprocess.CalledProcessError, ValueError):
+            pass  # no ffmpeg/NVIDIA, or an odd file: read it the normal way
+    if not frames:
+        frames, fps = an._read_frames(Path(video_path), 0, None)
+    origin, unit = an.body_frame(frames)
+    raw, arms_px = an.track_hands(frames, fps)
+    tracks = an.clean_tracks(raw)
+    if not any(tracks):
+        raise an.AnimateError("no hands detected")
+    n = len(frames)
+    hands, world = {}, {}
+    for label in an.HANDS:
+        arr = np.full((n, 21, 2), np.nan, np.float32)
+        arr3 = np.full((n, 21, 3), np.nan, np.float32)
+        for i, t in enumerate(tracks):
+            if label in t:
+                arr[i] = (t[label][:, :2] - origin) / unit
+                arr3[i] = t[label][:, 2:]
+        hands[label] = an._resample(arr, fps, an.FPS)
+        world[label] = an._resample(arr3, fps, an.FPS)
+    arms_norm = (arms_px - origin) / unit
+    an.fill_lost_hands(hands, world, an._resample(arms_norm, fps, an.FPS))
+    motion = an.Motion(hands, an.FPS, world)
+    return motion, an._resample(arms_norm, fps, an.FPS)
+
+
 def extract_from_video(video_path: Path) -> Tuple[Dict[str, np.ndarray], Dict[str, np.ndarray], Optional[np.ndarray], float]:
     """Run MediaPipe Hands+Pose via gloss_to_asl.animate (same models as the site).
 
@@ -205,24 +261,21 @@ def extract_from_video(video_path: Path) -> Tuple[Dict[str, np.ndarray], Dict[st
     still goes through animate so outputs stay identical to the serial path;
     animate opens short-lived VIDEO sessions per clip (timestamp reset).
     """
-    from gloss_to_asl.animate import arm_track, extract_motion
+    # Fused single pass: one decode, one body_frame, one Hand+Pose pass. Same values as
+    # animate.extract_motion + animate.arm_track (which decode and run Pose twice).
+    from gloss_to_asl import animate as an
 
-    # Touch worker handles so an uninitialized --allow-video worker fails loudly.
-    if _WORKER_ALLOW_VIDEO and (_WORKER_HAND is None or _WORKER_POSE is None):
-        raise RuntimeError("MediaPipe worker landmarkers were not created in initializer")
-
-    motion = extract_motion(video_path)
-    hands = {h: motion.hands[h].astype(np.float32) for h in HANDS if h in motion.hands}
+    motion, pose_arr = _extract_motion_and_arms(video_path, an)
+    motion_hands = motion.hands
+    hands = {h: motion_hands[h].astype(np.float32) for h in HANDS if h in motion_hands}
     world = {h: motion.world[h].astype(np.float32) for h in HANDS if h in motion.world}
     pose = None
-    try:
-        pose = arm_track(video_path).astype(np.float32)
+    if pose_arr is not None:
+        pose = pose_arr.astype(np.float32)
         t = min(motion.frames, pose.shape[0])
         hands = {h: a[:t] for h, a in hands.items()}
         world = {h: a[:t] for h, a in world.items()}
         pose = pose[:t]
-    except Exception:
-        pose = None
     return hands, world, pose, float(motion.fps)
 
 
@@ -331,7 +384,7 @@ def process_clip(
                 row["error"] = "no_motion_cache_and_no_video"
                 return row
             hands, world, pose, fps = extract_from_video(video)
-            row["source"] = f"mediapipe:{video.relative_to(ROOT).as_posix()}"
+            row["source"] = f"mediapipe:{_path_for_report(video)}"
             from_video = True
 
         if not hands or all(np.isnan(np.asarray(hands[h])[:, 0, 0]).all() for h in hands):

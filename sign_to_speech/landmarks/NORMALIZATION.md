@@ -77,8 +77,12 @@ augmentation is a training concern, not this normalizer.
 5. Trim to the inclusive span from the first live frame to the last live frame.
 6. Pack each kept frame into a `(FEAT_DIM,)` vector as above (NaN already replaced
    by zeros + presence flags).
-7. Linearly resample the `(T_trim, FEAT_DIM)` array to `SEQ_LEN` along time
-   (same lerp as `animate._resample`: `pos = linspace(0, T_trim-1, SEQ_LEN)`).
+7. Linearly resample the `(T_trim, FEAT_DIM)` array to `SEQ_LEN` **by frame
+   index** (not wall-clock timestamps). Same lerp as `animate._resample`:
+   `pos = linspace(0, T_trim-1, SEQ_LEN)`. With constant fps this equals
+   duration-normalized time resampling, so the same motion at 15 fps and 30 fps
+   yields near-identical features. Variable intra-clip timestamps are out of
+   scope for `sts_landmarks_v1` (would require a NORM_VERSION bump).
 8. Binarize presence channels (offsets 0, 43, 86, 89): value `>= 0.5` -> `1`,
    else `0`. When a presence becomes 0, zero that hand's 43-block or that pose
    wrist's 3-block so interpolated ghosts do not leak.
