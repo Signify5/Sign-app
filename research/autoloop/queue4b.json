@@ -1,0 +1,4 @@
+[
+ {"name": "strict_gdro", "module": "sign_to_speech.train.train_fast3", "flags": ["--drop-list", "sign_to_speech/dataset/common741/drop_list_oof_strict.json", "--group-dro", "0.01"]},
+ {"name": "strict_lisa", "module": "sign_to_speech.train.train_fast3", "flags": ["--drop-list", "sign_to_speech/dataset/common741/drop_list_oof_strict.json", "--samegloss-mix", "0.5"]}
+]

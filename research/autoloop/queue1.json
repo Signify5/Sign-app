@@ -1,0 +1,8 @@
+[
+ {"name": "ctrl_h741_s42", "dir": "h741_s42", "flags": []},
+ {"name": "ema999", "module": "sign_to_speech.train.train_fast2", "flags": ["--ema", "0.999"]},
+ {"name": "cosface15", "module": "sign_to_speech.train.train_fast2", "flags": ["--margin-loss", "cosface", "--margin", "0.15"]},
+ {"name": "vel2", "module": "sign_to_speech.train.train_fast2", "flags": ["--feature-set", "vel2_geo"]},
+ {"name": "srcw_hf25", "module": "sign_to_speech.train.train_fast2", "flags": ["--source-weights", "hf_asl=0.25"]},
+ {"name": "cw_eff", "module": "sign_to_speech.train.train_fast2", "flags": ["--class-weight", "effective"]}
+]

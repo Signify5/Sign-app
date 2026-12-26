@@ -1,0 +1,39 @@
+[
+ {
+  "name": "distill10_ft_pre90_s43",
+  "module": "sign_to_speech.train.train_fast4",
+  "flags": [
+   "--drop-list",
+   "sign_to_speech/dataset/common741/drop_list_oof_strict.json",
+   "--source-weights",
+   "wlasl=2,ms_asl=2",
+   "--margin-loss",
+   "cosface",
+   "--margin",
+   "0.15",
+   "--logit-scale",
+   "24",
+   "--rdrop",
+   "0.5",
+   "--epochs",
+   "100",
+   "--awp",
+   "0.0",
+   "--awp-start-epoch",
+   "4",
+   "--late-dropout",
+   "0.6",
+   "--late-dropout-epoch",
+   "30",
+   "--init-backbone-from",
+   "sign_to_speech/train/runs/auto_wide_pre90_s43/model.pt",
+   "--distill-from",
+   "sign_to_speech/train/runs/auto_ft100_from_pre45,sign_to_speech/train/runs/auto_ft100_from_pre45_s44,sign_to_speech/train/runs/auto_ft100_from_pre45_s45,sign_to_speech/train/runs/auto_ft100_from_pre45_s46,sign_to_speech/train/runs/auto_ft100_from_pre90,sign_to_speech/train/runs/auto_ft100_srcw3_from_pre45,sign_to_speech/train/runs/auto_o2cf_rdrop_long100_noawp_s43,sign_to_speech/train/runs/auto_o2cf_noawp_s44,sign_to_speech/train/runs/auto_o2cf_noawp_s45,sign_to_speech/train/runs/auto_o2cf_noawp_ep150_s43",
+   "--distill-alpha",
+   "0.7",
+   "--distill-temp",
+   "2"
+  ],
+  "seed": 43
+ }
+]

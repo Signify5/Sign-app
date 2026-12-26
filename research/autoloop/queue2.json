@@ -1,0 +1,5 @@
+[
+ {"name": "drop_strict", "module": "sign_to_speech.train.train_fast2", "flags": ["--drop-list", "sign_to_speech/dataset/common741/drop_list_oof_strict.json"]},
+ {"name": "drop_loose", "module": "sign_to_speech.train.train_fast2", "flags": ["--drop-list", "sign_to_speech/dataset/common741/drop_list_oof_loose.json"]},
+ {"name": "drop_strict_cosface", "module": "sign_to_speech.train.train_fast2", "flags": ["--drop-list", "sign_to_speech/dataset/common741/drop_list_oof_strict.json", "--margin-loss", "cosface", "--margin", "0.15"]}
+]

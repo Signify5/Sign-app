@@ -1,0 +1,5 @@
+[
+ {"name":"f15_strict","module":"sign_to_speech.train.train_fast2","flags":["--epochs","15","--drop-list","sign_to_speech/dataset/common741/drop_list_oof_strict.json"]},
+ {"name":"f15_strict_orig3","module":"sign_to_speech.train.train_fast2","flags":["--epochs","15","--drop-list","sign_to_speech/dataset/common741/drop_list_oof_strict.json","--source-weights","wlasl=3,ms_asl=3"]},
+ {"name":"f15_strict_orig5","module":"sign_to_speech.train.train_fast2","flags":["--epochs","15","--drop-list","sign_to_speech/dataset/common741/drop_list_oof_strict.json","--source-weights","wlasl=5,ms_asl=5"]}
+]

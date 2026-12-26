@@ -1,0 +1,37 @@
+[
+ {
+  "name": "ft_pop_from_s43",
+  "module": "sign_to_speech.train.train_fast4",
+  "flags": [
+   "--drop-list",
+   "sign_to_speech/dataset/common741/drop_list_oof_strict.json",
+   "--source-weights",
+   "wlasl=2,ms_asl=2",
+   "--margin-loss",
+   "cosface",
+   "--margin",
+   "0.15",
+   "--logit-scale",
+   "24",
+   "--rdrop",
+   "0.5",
+   "--epochs",
+   "20",
+   "--awp",
+   "0.2",
+   "--awp-start-epoch",
+   "0",
+   "--late-dropout",
+   "0.6",
+   "--late-dropout-epoch",
+   "15",
+   "--extra-manifest",
+   "sign_to_speech/dataset/common741/extra_kaggle_aslctrain_popsign_741.json",
+   "--init-from",
+   "sign_to_speech/train/runs/auto_o2cf_rdrop_long100_s43/model.pt",
+   "--lr",
+   "0.0003"
+  ],
+  "seed": 43
+ }
+]
