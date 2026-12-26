@@ -1,0 +1,4 @@
+[
+ {"name":"o2cf_seed43","module":"sign_to_speech.train.train_fast2","seed":43,"flags":["--drop-list","sign_to_speech/dataset/common741/drop_list_oof_strict.json","--source-weights","wlasl=2,ms_asl=2","--margin-loss","cosface","--margin","0.15","--logit-scale","24"]},
+ {"name":"o2cf_seed44","module":"sign_to_speech.train.train_fast2","seed":44,"flags":["--drop-list","sign_to_speech/dataset/common741/drop_list_oof_strict.json","--source-weights","wlasl=2,ms_asl=2","--margin-loss","cosface","--margin","0.15","--logit-scale","24"]}
+]

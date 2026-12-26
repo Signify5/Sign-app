@@ -1,0 +1,7 @@
+[
+ {"name":"o3cf_seed43","module":"sign_to_speech.train.train_fast2","seed":43,"flags":["--drop-list","sign_to_speech/dataset/common741/drop_list_oof_strict.json","--source-weights","wlasl=3,ms_asl=3","--margin-loss","cosface","--margin","0.15","--logit-scale","24"]},
+ {"name":"o3cf_m25","module":"sign_to_speech.train.train_fast2","flags":["--drop-list","sign_to_speech/dataset/common741/drop_list_oof_strict.json","--source-weights","wlasl=3,ms_asl=3","--margin-loss","cosface","--margin","0.25","--logit-scale","24"]},
+ {"name":"o3cf_s32","module":"sign_to_speech.train.train_fast2","flags":["--drop-list","sign_to_speech/dataset/common741/drop_list_oof_strict.json","--source-weights","wlasl=3,ms_asl=3","--margin-loss","cosface","--margin","0.15","--logit-scale","32"]},
+ {"name":"o3cf_ep60","module":"sign_to_speech.train.train_fast2","flags":["--drop-list","sign_to_speech/dataset/common741/drop_list_oof_strict.json","--source-weights","wlasl=3,ms_asl=3","--margin-loss","cosface","--margin","0.15","--logit-scale","24","--epochs","60"]},
+ {"name":"o3arc","module":"sign_to_speech.train.train_fast2","flags":["--drop-list","sign_to_speech/dataset/common741/drop_list_oof_strict.json","--source-weights","wlasl=3,ms_asl=3","--margin-loss","arcface","--margin","0.2","--logit-scale","24"]}
+]

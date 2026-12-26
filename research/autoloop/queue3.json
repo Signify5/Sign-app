@@ -1,0 +1,5 @@
+[
+ {"name": "strict_vel2", "module": "sign_to_speech.train.train_fast2", "flags": ["--drop-list", "sign_to_speech/dataset/common741/drop_list_oof_strict.json", "--feature-set", "vel2_geo"]},
+ {"name": "strict_vel2_cosface", "module": "sign_to_speech.train.train_fast2", "flags": ["--drop-list", "sign_to_speech/dataset/common741/drop_list_oof_strict.json", "--feature-set", "vel2_geo", "--margin-loss", "cosface", "--margin", "0.15"]},
+ {"name": "strict_vel2_ema", "module": "sign_to_speech.train.train_fast2", "flags": ["--drop-list", "sign_to_speech/dataset/common741/drop_list_oof_strict.json", "--feature-set", "vel2_geo", "--ema", "0.999"]}
+]

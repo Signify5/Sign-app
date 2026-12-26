@@ -1,0 +1,6 @@
+[
+ {"name":"f15_orig2","module":"sign_to_speech.train.train_fast2","flags":["--epochs","15","--drop-list","sign_to_speech/dataset/common741/drop_list_oof_strict.json","--source-weights","wlasl=2,ms_asl=2"]},
+ {"name":"f15_orig3_cosface","module":"sign_to_speech.train.train_fast2","flags":["--epochs","15","--drop-list","sign_to_speech/dataset/common741/drop_list_oof_strict.json","--source-weights","wlasl=3,ms_asl=3","--margin-loss","cosface","--margin","0.15","--logit-scale","24"]},
+ {"name":"f15_orig3_vel2","module":"sign_to_speech.train.train_fast2","flags":["--epochs","15","--drop-list","sign_to_speech/dataset/common741/drop_list_oof_strict.json","--source-weights","wlasl=3,ms_asl=3","--feature-set","vel2_geo"]},
+ {"name":"f15_orig3_ema","module":"sign_to_speech.train.train_fast2","flags":["--epochs","15","--drop-list","sign_to_speech/dataset/common741/drop_list_oof_strict.json","--source-weights","wlasl=3,ms_asl=3","--ema","0.999"]}
+]

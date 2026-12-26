@@ -1,0 +1,16 @@
+{
+ "popsign21_features": 43203,
+ "ia_features": 911,
+ "checked": 44114,
+ "val_test_clips": 16271,
+ "dropped_near_val_test": 0,
+ "new_kept": 44114,
+ "threshold": 0.005430394317954779,
+ "pretrain_clips": 287980,
+ "finetune_extra_clips": 134711,
+ "finetune_base_train": 43907,
+ "new_by_source": {
+  "popsign": 43203,
+  "ia_asl": 911
+ }
+}

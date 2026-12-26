@@ -1,0 +1,4 @@
+[
+ {"name":"strictq","module":"sign_to_speech.train.train_fast2","flags":["--drop-list","sign_to_speech/dataset/common741/drop_list_strict_q.json"]},
+ {"name":"strictq_orig3","module":"sign_to_speech.train.train_fast2","flags":["--drop-list","sign_to_speech/dataset/common741/drop_list_strict_q.json","--source-weights","wlasl=3,ms_asl=3"]}
+]

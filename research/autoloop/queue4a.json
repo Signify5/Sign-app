@@ -1,0 +1,4 @@
+[
+ {"name": "strict_orig3", "module": "sign_to_speech.train.train_fast2", "flags": ["--drop-list", "sign_to_speech/dataset/common741/drop_list_oof_strict.json", "--source-weights", "wlasl=3,ms_asl=3"]},
+ {"name": "strict_omargin", "module": "sign_to_speech.train.train_fast3", "flags": ["--drop-list", "sign_to_speech/dataset/common741/drop_list_oof_strict.json", "--orig-margin", "0.10"]}
+]

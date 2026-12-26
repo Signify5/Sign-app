@@ -1,0 +1,3 @@
+[
+ {"name":"strict_o3cf_deg","module":"sign_to_speech.train.train_fast2","flags":["--drop-list","sign_to_speech/dataset/common741/drop_list_oof_strict.json","--source-weights","wlasl=3,ms_asl=3","--margin-loss","cosface","--margin","0.15","--logit-scale","24","--degraded-manifest","sign_to_speech/landmarks/degraded741_all/degraded_manifest.json","--degraded-weight","0.5"]}
+]

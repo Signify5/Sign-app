@@ -1,0 +1,33 @@
+[
+ {
+  "name": "ftf98_wide_pre45_s43",
+  "module": "sign_to_speech.train.train_fast4",
+  "flags": [
+   "--drop-list",
+   "sign_to_speech/dataset/common741/drop_list_oof_strict.json",
+   "--source-weights",
+   "wlasl=2,ms_asl=2",
+   "--margin-loss",
+   "cosface",
+   "--margin",
+   "0.15",
+   "--logit-scale",
+   "24",
+   "--rdrop",
+   "0.5",
+   "--epochs",
+   "100",
+   "--awp",
+   "0.0",
+   "--awp-start-epoch",
+   "4",
+   "--late-dropout",
+   "0.6",
+   "--late-dropout-epoch",
+   "30",
+   "--init-backbone-from",
+   "sign_to_speech/train/runs/auto_wide_pre45_s43/model.pt"
+  ],
+  "seed": 298
+ }
+]
